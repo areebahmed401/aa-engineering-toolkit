@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Literal
+from typing import Callable, Literal
 
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from engtoolkit.core.registry import Input, register_tool
 from engtoolkit.core.results import Result, rfield
@@ -18,15 +18,14 @@ from .kinematics import PolePlanInputs
 from .loads import DistributedLoad, MomentLoad, PointLoad, support
 from .polplan import PolePlanResult, analyze_pole_plan
 from .sections import (
-    Beam, CBeam, Circle, CrossSection, Ellipse, HollowCircle, IBeam, LBeam, PolygonSection, Rectangle,
+    Beam, CBeam, Circle, CrossSection, Ellipse, HollowCircle, IBeam, LBeam, Rectangle,
     RectangularTube, SectionProperties, TBeam, ThinWalledSection, ZBeam,
 )
 from .thin_walled import ShearFlowResult, sectorial, shear_flow
 from .torsion import solve_torsion
 
 ShapeName = Literal["rectangle", "square_tube", "rectangular_tube", "circle", "ellipse", "hollow_circle",
-                    "i_beam", "c_beam", "t_beam", "z_beam", "l_beam", "profile", "custom",
-                    "thin_walled"]
+                    "i_beam", "c_beam", "t_beam", "z_beam", "l_beam", "profile", "thin_walled"]
 
 
 # Which SectionInputs dimensions each shape uses, with the label the dimension has for that shape.
@@ -49,25 +48,14 @@ SHAPE_FIELDS: dict[str, dict[str, str]] = {
                "height": "Clear web height hw", "web_thickness": "Web thickness tw"},
     "l_beam": {"width": "Leg length b", "thickness": "Leg thickness t"},
     "profile": {"profile": "Catalog profile"},
-    "custom": {},  # the web app shows a polygon editor (points, holes) instead of number fields
     "thin_walled": {},  # the web app shows a node/wall editor (nodes, walls) instead of number fields
 }
 SHAPE_LABELS: dict[str, str] = {
     "rectangle": "Rectangle", "square_tube": "Square tube", "rectangular_tube": "Rectangular tube",
     "circle": "Circle", "ellipse": "Ellipse", "hollow_circle": "Hollow circle", "i_beam": "I-beam", "c_beam": "Channel (C)",
     "t_beam": "T-section", "z_beam": "Z-section", "l_beam": "Equal angle (L)", "profile": "Catalog IPE",
-    "custom": "Drawn polygon", "thin_walled": "Drawn walls",
+    "thin_walled": "Custom cross section",
 }
-
-
-class PointInput(BaseModel):
-    z: float = Input(0.0, "m", "Horizontal position z")
-    y: float = Input(0.0, "m", "Vertical position y (up)")
-
-
-def _angle_points() -> list[PointInput]:  # 100 x 100 x 10 mm equal angle
-    pts = [(0, 0), (0.1, 0), (0.1, 0.01), (0.01, 0.01), (0.01, 0.1), (0, 0.1)]
-    return [PointInput(z=z, y=y) for z, y in pts]
 
 
 # ---------------- drawn thin-walled sections (section shape, shear flow, torsion) ----------------
@@ -82,6 +70,8 @@ class WallInput(BaseModel):
     j: int = Input(1, "", "End node j", ge=0)
     h: float = Input(0.002, "m", "Wall thickness h", gt=0)
     G: float = Input(81e9, "Pa", "Shear modulus G", gt=0)
+    # Custom cross section only (the Shear-flow tab and the drawn torsion source use G and ignore it)
+    material: str = Input("", "", "Wall material: library or custom material name (blank = the main material)")
 
 
 def _channel_nodes() -> list[NodeInput]:
@@ -106,16 +96,21 @@ class SectionInputs(BaseModel):
     web_thickness: float = Input(0.006, "m", "Web thickness", gt=0)
     radius: float = Input(0.05, "m", "Outer radius (circles)", gt=0)
     inner_radius: float = Input(0.04, "m", "Inner radius (hollow circle)", gt=0)
-    points: list[PointInput] = Field(default=_angle_points(), description="Outline points (shape = custom)")
     # Plain (copied) defaults rather than default_factory so the JSON schema carries them: the web form
     # otherwise fills a list without a default with one blank item.
-    holes: list[list[PointInput]] = Field(default=[], description="Hole outlines (shape = custom)")
     nodes: list[NodeInput] = Field(default=_channel_nodes(), description="Wall nodes, x3 down (shape = thin_walled)")
-    walls: list[WallInput] = Field(default=_channel_walls(), description="Walls i → j with thickness h; G unused, "
-                                                                         "the material's G applies (shape = thin_walled)")
+    walls: list[WallInput] = Field(default=_channel_walls(),
+                                   description="Walls i → j with thickness h and material (blank = main); G unused, "
+                                               "each wall's material gives G (shape = thin_walled)")
 
 
-def build_section(s: SectionInputs) -> CrossSection:
+def build_section(s: SectionInputs, material: Material | None = None,
+                  resolve: Callable[[str], Material] | None = None) -> CrossSection:
+    """
+    The section of ``s``. A custom cross section ("thin_walled") with the main ``material`` and a name
+    resolver ``resolve`` is a composite of its walls' materials (blank wall material = ``material``);
+    without them it is one material.
+    """
     if s.shape == "rectangle":
         return Rectangle(s.width, s.height)
     if s.shape == "square_tube":
@@ -132,10 +127,12 @@ def build_section(s: SectionInputs) -> CrossSection:
         return LBeam(s.width, s.thickness)
     if s.shape == "profile":
         return IBeam.from_profile(s.profile)
-    if s.shape == "custom":
-        return PolygonSection([(p.z, p.y) for p in s.points], [[(p.z, p.y) for p in h] for h in s.holes])
     if s.shape == "thin_walled":
-        return ThinWalledSection([(n.x2, n.x3) for n in s.nodes], [(w.i, w.j, w.h) for w in s.walls])
+        wall_mats = None
+        if material is not None and resolve is not None:
+            wall_mats = [resolve(w.material) if w.material else None for w in s.walls]
+        return ThinWalledSection([(n.x2, n.x3) for n in s.nodes], [(w.i, w.j, w.h) for w in s.walls],
+                                 material=material, wall_materials=wall_mats)
     cls = {"i_beam": IBeam, "c_beam": CBeam, "t_beam": TBeam, "z_beam": ZBeam}[s.shape]
     return cls(s.width, s.thickness, s.height, s.web_thickness)
 
@@ -143,33 +140,77 @@ def build_section(s: SectionInputs) -> CrossSection:
 # ---------------- custom material ----------------
 
 class CustomMaterialInput(BaseModel):
+    name: str = Input("Custom", "", "Name (unique; walls and the main material refer to it)")
     E: float = Input(210e9, "Pa", "Young's modulus E", gt=0)
     nu: float = Input(0.3, "", "Poisson's ratio ν", ge=0, lt=0.5)
     rho: float = Input(7850.0, "kg/m^3", "Density ρ", gt=0)
     yield_strength: float = Input(235e6, "Pa", "Yield strength", gt=0)
+    f_t: float | None = Input(None, "Pa", "Tensile strength f_t (blank = yield strength)", gt=0)
+    f_c: float | None = Input(None, "Pa", "Compressive strength f_c (blank = yield strength)", gt=0)
 
 
-def resolve_material(name: str, custom: CustomMaterialInput) -> Material:
-    """The user-defined material when ``name`` is "Custom", else the library material."""
+def _to_material(c: CustomMaterialInput, name: str | None = None) -> Material:
+    return custom_material(c.E, c.nu, c.rho, c.yield_strength, name=name or c.name, f_t=c.f_t, f_c=c.f_c)
+
+
+def resolve_material(name: str, custom: CustomMaterialInput,
+                     custom_materials: list[CustomMaterialInput] | None = None) -> Material:
+    """
+    Material by name: an entry of ``custom_materials`` with that name; else, for "Custom", the legacy single
+    ``custom`` material (old links); else the library material. Duplicate custom names raise ValueError.
+    """
+    customs = {}
+    for c in custom_materials or []:
+        if c.name in customs:
+            raise ValueError(f"Custom material name {c.name!r} is used more than once")
+        customs[c.name] = c
+    if name in customs:
+        return _to_material(customs[name])
     if name == "Custom":
-        return custom_material(custom.E, custom.nu, custom.rho, custom.yield_strength)
+        return _to_material(custom, "Custom")
     return get_material(name)
+
+
+def _resolver(inp) -> Callable[[str], Material]:
+    """Name → Material for an input model with ``custom_material`` and ``custom_materials``."""
+    return lambda name: resolve_material(name, inp.custom_material, inp.custom_materials)
+
+
+def _legacy_custom(model):
+    """An old link sets only ``custom_material``: it then is the one custom material, named "Custom"."""
+    if "custom_material" in model.model_fields_set and "custom_materials" not in model.model_fields_set:
+        model.custom_materials = [model.custom_material.model_copy(update={"name": "Custom"})]
+    return model
+
+
+def _custom_materials_field():
+    # Plain (copied) default, not default_factory, so the JSON schema carries it
+    return Field(default=[CustomMaterialInput()],
+                 description="User-defined materials (unique names), used by name as the main or a wall material")
 
 
 # ---------------- section properties ----------------
 
 class SectionPropertiesInputs(SectionInputs):
     material: str = Input("Steel", "", "Material (for mass)", json_schema_extra={"choices": "materials:metal"})
-    custom_material: CustomMaterialInput = Field(default_factory=CustomMaterialInput)
+    custom_material: CustomMaterialInput = Field(default_factory=CustomMaterialInput)  # legacy single "Custom"
+    custom_materials: list[CustomMaterialInput] = _custom_materials_field()
+    migrate_custom = model_validator(mode="after")(_legacy_custom)
+
+
+def _section_of(inp: SectionPropertiesInputs) -> CrossSection:
+    resolve = _resolver(inp)
+    return build_section(inp, resolve(inp.material), resolve)
 
 
 @register_tool("structural.section_properties", "Section properties", SectionPropertiesInputs,
                description="Area, second moments, section modulus, torsion and warping constants, centroid and shear centre.",
                reference="Gere & Goodno, Mechanics of Materials; Roark's Formulas (torsion); thin-walled theory (shear centre, warping)",
                tags=("section", "beam", "properties"), custom_page=True,
-               charts=lambda inp, res: _charts.section_charts(build_section(inp)))
+               charts=lambda inp, res: _charts.section_charts(_section_of(inp)))
 def section_properties_tool(inp: SectionPropertiesInputs) -> SectionProperties:
-    return build_section(inp).properties(rho=resolve_material(inp.material, inp.custom_material).rho)
+    mat = _resolver(inp)(inp.material)
+    return _section_of(inp).properties(rho=mat.rho, E=mat.E, G=mat.G)
 
 
 # ---------------- beam analysis ----------------
@@ -184,17 +225,21 @@ class LoadInput(BaseModel):
 class BeamAnalysisInputs(BaseModel):
     section: SectionInputs = Field(default_factory=SectionInputs)
     material: str = Input("Steel", "", "Material", json_schema_extra={"choices": "materials:metal"})
-    custom_material: CustomMaterialInput = Field(default_factory=CustomMaterialInput)
+    custom_material: CustomMaterialInput = Field(default_factory=CustomMaterialInput)  # legacy single "Custom"
+    custom_materials: list[CustomMaterialInput] = _custom_materials_field()
     length: float = Input(2.0, "m", "Span", gt=0)
     left_support: Literal["fixed", "pinned", "roller", "free"] = Input("fixed", "", "Left support")
     right_support: Literal["fixed", "pinned", "roller", "free"] = Input("free", "", "Right support")
     loads: list[LoadInput] = Field(default_factory=lambda: [LoadInput()])
     theory: Literal["EB", "TB"] = Input("EB", "", "Beam theory (EB = Euler-Bernoulli, TB = Timoshenko)")
     n_elem: int = Input(200, "", "FEM elements", ge=4, le=2000)
+    migrate_custom = model_validator(mode="after")(_legacy_custom)
 
 
 def build_beam(inp: BeamAnalysisInputs) -> Beam:
-    b = Beam(resolve_material(inp.material, inp.custom_material), inp.length, build_section(inp.section))
+    resolve = _resolver(inp)
+    mat = resolve(inp.material)
+    b = Beam(mat, inp.length, build_section(inp.section, mat, resolve))
     b.set_end_conditions(support(inp.left_support), support(inp.right_support))
     for load in inp.loads:
         if load.x > inp.length or (load.x_end is not None and load.x_end > inp.length):
@@ -212,7 +257,7 @@ def build_beam(inp: BeamAnalysisInputs) -> Beam:
                description="Determinacy check, then equilibrium or 2D FEM: reactions, deflection, shear, moment and stress.",
                reference="Closed-form beam tables (Roark; Gere & Goodno): PL³/3EI, 5wL⁴/384EI, wL²/8, wL²/12",
                tags=("beam", "FEM", "bending"), custom_page=True,
-               charts=lambda inp, res: _charts.beam_charts(inp, res, build_section(inp.section)))
+               charts=lambda inp, res: _charts.beam_charts(inp, res, build_beam(inp).shape))
 def beam_analysis_tool(inp: BeamAnalysisInputs) -> BeamAnalysisResult:
     return analyze_beam(build_beam(inp), theory=inp.theory, n_elem=inp.n_elem)
 
@@ -266,7 +311,8 @@ class TorsionResult(Result):
 class TorsionInputs(BaseModel):
     section: SectionInputs = Field(default_factory=SectionInputs)
     material: str = Input("Steel", "", "Material", json_schema_extra={"choices": "materials:metal"})
-    custom_material: CustomMaterialInput = Field(default_factory=CustomMaterialInput)
+    custom_material: CustomMaterialInput = Field(default_factory=CustomMaterialInput)  # legacy single "Custom"
+    custom_materials: list[CustomMaterialInput] = _custom_materials_field()
     length: float = Input(1.0, "m", "Member length", gt=0)
     torque: float = Input(200.0, "N·m", "Torque at x = L (used when no point torques are listed)")
     position: float = Input(1.0, "m", "Position of interest from the left end", ge=0)
@@ -283,12 +329,14 @@ class TorsionInputs(BaseModel):
     Q3: float = Input(0.0, "N", "Free warping: transverse force Q3 (+x3, down) at x = L")
     e2: float = Input(0.0, "m", "Free warping: shear centre x2 minus load line x2")
     e3: float = Input(0.0, "m", "Free warping: shear centre x3 minus load line x3")
+    migrate_custom = model_validator(mode="after")(_legacy_custom)
 
 
 def torsion_section(inp: TorsionInputs, G: float) -> dict:
     """J_T, W_T, C_T, ω_max (+ extra steps, note) of the library or drawn section (drawn walls use ``G``)."""
     if inp.section_source == "library":
-        sec = build_section(inp.section)
+        resolve = _resolver(inp)
+        sec = build_section(inp.section, resolve(inp.material), resolve)
         out = {"J_T": sec.J_torsion, "W_T": sec.W_torsion, "C_T": sec.C_torsion, "omega_max": sec.omega_max,
                "steps": [], "note": ""}
         if isinstance(sec, RectangularTube):
@@ -317,7 +365,8 @@ def torsion_section(inp: TorsionInputs, G: float) -> dict:
 
 def _torsion_chart_section(inp: TorsionInputs):
     if inp.section_source == "library":
-        return build_section(inp.section)
+        resolve = _resolver(inp)
+        return build_section(inp.section, resolve(inp.material), resolve)
     nodes = [(n.x2, n.x3) for n in inp.nodes]
     sf = shear_flow(nodes, [(w.i, w.j, w.h) for w in inp.walls], Q2=0.0, Q3=0.0)
     return {"nodes": nodes, "walls": [(w.i, w.j) for w in inp.walls], "SC": (sf.x2_SC, sf.x3_SC)}
@@ -340,10 +389,7 @@ def torsion_tool(inp: TorsionInputs) -> TorsionResult:
     L = inp.length
     if inp.position > L:
         raise ValueError(f"Position must be between 0 and {L} m")
-    if inp.section_source == "library" and inp.section.shape == "custom":
-        raise ValueError("A drawn polygon has no torsion constant J; draw a thin-walled section "
-                         "(section source: drawn) for torsion")
-    mat = resolve_material(inp.material, inp.custom_material)
+    mat = _resolver(inp)(inp.material)
     G, E = mat.G, mat.E
     sec = torsion_section(inp, G)
     J_T, W_T, C_T, om = sec["J_T"], sec["W_T"], sec["C_T"], sec["omega_max"]

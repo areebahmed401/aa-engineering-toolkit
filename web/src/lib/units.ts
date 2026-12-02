@@ -42,6 +42,7 @@ const TABLE: Record<string, Record<UnitSystem, Conv>> = {
   N: { SI: lin("kN", 1e3), Imperial: lin("lbf", 4.448221615) },
   "N·m": { SI: lin("kN·m", 1e3), Imperial: lin("lbf·ft", 1.355817948) },
   "N/m": { SI: lin("kN/m", 1e3), Imperial: lin("lbf/ft", 14.59390294) },
+  "N·m^2": { SI: lin("kN·m²", 1e3), Imperial: lin("lbf·ft²", 1.355817948 * 0.3048) },
   rad: { SI: same("rad"), Imperial: same("rad") },
   deg: { SI: same("°"), Imperial: same("°") },
   USD: { SI: same("USD"), Imperial: same("USD") },

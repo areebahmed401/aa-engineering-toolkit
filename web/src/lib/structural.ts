@@ -35,78 +35,94 @@ export type TorsionValues = {
 };
 /** Thin-walled shear-flow tab: nodes (m, x3 pointing down) and walls i→j, plus the loads (SI). */
 export type ShearNode = { x2: number; x3: number };
-export type ShearWall = { i: number; j: number; h: number; G: number };
+/** `material` (library or custom material name, "" or absent = the main material) is used by the Custom cross section only. */
+export type ShearWall = { i: number; j: number; h: number; G: number; material?: string };
 export type ShearGeometry = { nodes: ShearNode[]; walls: ShearWall[] };
 export type ShearValues = ShearGeometry & {
   Q2: number; Q3: number; Mt: number; load_at_shear_centre: boolean; a2: number; a3: number;
 };
-/** User-defined material (SI), used when the material is "Custom". */
-export type CustomMaterial = { E: number; nu: number; rho: number; yield_strength: number };
-export const CUSTOM_MATERIAL = "Custom";
-export const DEFAULT_CUSTOM_MATERIAL: CustomMaterial = { E: 210e9, nu: 0.3, rho: 7850, yield_strength: 235e6 };
-/** Everything the page edits: the section and material (with its custom values) are shared by the first three tabs. */
-export type StructuralState = {
-  section: SectionValues; material: string; customMaterial: CustomMaterial; beam: BeamValues; torsion: TorsionValues; poles: PoleModel; shear: ShearValues;
+/** User-defined material (SI) with a unique name; f_t / f_c null = the yield strength. */
+export type CustomMaterial = {
+  name: string; E: number; nu: number; rho: number; yield_strength: number; f_t: number | null; f_c: number | null;
 };
+export const CUSTOM_MATERIAL = "Custom";
+export const DEFAULT_CUSTOM_MATERIAL: CustomMaterial = {
+  name: CUSTOM_MATERIAL, E: 210e9, nu: 0.3, rho: 7850, yield_strength: 235e6, f_t: null, f_c: null,
+};
+/** Value of the "New custom material…" option of the material select. */
+export const NEW_MATERIAL = "__new_material__";
+/** Everything the page edits: the section and materials (with the custom ones) are shared by the first three tabs. */
+export type StructuralState = {
+  section: SectionValues; material: string; customMaterials: CustomMaterial[]; beam: BeamValues; torsion: TorsionValues; poles: PoleModel; shear: ShearValues;
+};
+
+const positiveOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
 
 function normalizeCustomMaterial(v: unknown, fallback: CustomMaterial): CustomMaterial {
   const o = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
-  const n = (k: keyof CustomMaterial) => (typeof o[k] === "number" && Number.isFinite(o[k]) ? (o[k] as number) : fallback[k]);
-  return { E: n("E"), nu: n("nu"), rho: n("rho"), yield_strength: n("yield_strength") };
+  const n = (k: "E" | "nu" | "rho" | "yield_strength") => (typeof o[k] === "number" && Number.isFinite(o[k]) ? (o[k] as number) : fallback[k]);
+  return {
+    name: typeof o.name === "string" && o.name.trim() ? o.name.trim() : fallback.name,
+    E: n("E"), nu: n("nu"), rho: n("rho"), yield_strength: n("yield_strength"),
+    f_t: "f_t" in o ? positiveOrNull(o.f_t) : fallback.f_t, f_c: "f_c" in o ? positiveOrNull(o.f_c) : fallback.f_c,
+  };
 }
 
-const CUSTOM_MATERIAL_KEY = "aa-custom-material";
+/** First of "Custom", "Custom 2", "Custom 3", … (for `base` "Custom") that is not in `taken`. */
+export function freeMaterialName(taken: string[], base = CUSTOM_MATERIAL): string {
+  if (!taken.includes(base)) return base;
+  for (let k = 2; ; k++) if (!taken.includes(`${base} ${k}`)) return `${base} ${k}`;
+}
 
-/** Last custom material the user entered (localStorage), or null. */
-export function loadCustomMaterial(): CustomMaterial | null {
-  try {
-    const raw = localStorage.getItem(CUSTOM_MATERIAL_KEY);
-    return raw ? normalizeCustomMaterial(JSON.parse(raw), DEFAULT_CUSTOM_MATERIAL) : null;
-  } catch {
-    return null;
+/** A list of custom materials from decoded state: malformed values fall back to the defaults, duplicate names are renamed; null if empty or not a list. */
+export function normalizeCustomMaterials(v: unknown): CustomMaterial[] | null {
+  if (!Array.isArray(v) || !v.length) return null;
+  const out: CustomMaterial[] = [];
+  for (const item of v) {
+    const m = normalizeCustomMaterial(item, DEFAULT_CUSTOM_MATERIAL);
+    out.push({ ...m, name: freeMaterialName(out.map((o) => o.name), m.name) });
   }
+  return out;
 }
 
-export function saveCustomMaterial(m: CustomMaterial): void {
-  try {
-    localStorage.setItem(CUSTOM_MATERIAL_KEY, JSON.stringify(m));
-  } catch {
-    /* private mode: just not remembered */
-  }
+/** The list with a new default custom material appended, and its name. */
+export function addCustomMaterial(list: CustomMaterial[]): { list: CustomMaterial[]; name: string } {
+  const name = freeMaterialName(list.map((m) => m.name));
+  return { list: [...list, { ...DEFAULT_CUSTOM_MATERIAL, name }], name };
 }
 
-// ---------------- drawn polygon section ----------------
-
-/** Vertex of a drawn polygon (m): z horizontal, y vertical up. */
-export type Pt = { z: number; y: number };
-/** 100 x 100 x 10 mm angle, the Python default of the "custom" shape. */
-export const DEFAULT_CUSTOM_POINTS: Pt[] = [
-  { z: 0, y: 0 }, { z: 0.1, y: 0 }, { z: 0.1, y: 0.01 }, { z: 0.01, y: 0.01 }, { z: 0.01, y: 0.1 }, { z: 0, y: 0.1 },
-];
-export type Loops = { points: Pt[]; holes: Pt[][] };
-
-const isPt = (p: unknown): p is Pt => !!p && typeof (p as Pt).z === "number" && typeof (p as Pt).y === "number";
-const asLoop = (v: unknown): Pt[] | null => (Array.isArray(v) ? v.filter(isPt).map((p) => ({ z: p.z, y: p.y })) : null);
-
-/** Outline and holes of a section object, with the defaults where the values are missing. */
-export function customLoops(section: SectionValues): Loops {
-  const holes = Array.isArray(section.holes) ? section.holes.map(asLoop).filter((l): l is Pt[] => l !== null) : [];
-  return { points: asLoop(section.points) ?? DEFAULT_CUSTOM_POINTS.map((p) => ({ ...p })), holes };
+/** Message when `name` cannot be the name of the custom material called `current` (empty, or already another material's); null otherwise. */
+export function customNameError(name: string, list: CustomMaterial[], current: string, library: string[] = []): string | null {
+  const n = name.trim();
+  if (!n) return "Name is required";
+  if (n !== current && (list.some((m) => m.name === n) || library.includes(n))) return `"${n}" is already a material name`;
+  return null;
 }
 
-/** Outline first, then the holes. */
-export const loopsOf = (v: Loops): Pt[][] => [v.points, ...v.holes];
-
-/** Loop k (0 = outline, k >= 1 = hole k) replaced by `pts`. */
-export function setLoop(v: Loops, k: number, pts: Pt[]): Loops {
-  return k === 0 ? { ...v, points: pts } : { ...v, holes: v.holes.map((h, i) => (i === k - 1 ? pts : h)) };
+/** Section object with the material name of each wall passed through `f` (only walls that change are copied). */
+function mapWallMaterials(section: SectionValues, f: (m: string) => string): SectionValues {
+  if (!Array.isArray(section.walls)) return section;
+  return { ...section, walls: (section.walls as ShearWall[]).map((w) => (f(w.material ?? "") === (w.material ?? "") ? w : { ...w, material: f(w.material ?? "") })) };
 }
 
-export const loopName = (k: number) => (k === 0 ? "Outline" : `Hole ${k}`);
+/** Renaming a custom material carries the main material and the walls that use it along. */
+export function renameCustomMaterial(s: StructuralState, from: string, to: string): Partial<StructuralState> {
+  if (from === to) return {};
+  return {
+    customMaterials: s.customMaterials.map((m) => (m.name === from ? { ...m, name: to } : m)),
+    material: s.material === from ? to : s.material,
+    section: mapWallMaterials(s.section, (m) => (m === from ? to : m)),
+  };
+}
 
-/** Client-side check of one loop (Python does the full validation): message or null. */
-export function loopError(pts: Pt[], k: number): string | null {
-  return pts.length < 3 ? `${loopName(k)} needs at least 3 points (has ${pts.length}).` : null;
+/** Deleting a custom material (never the last one): walls that used it fall back to the main material, the main material to `fallback`. */
+export function deleteCustomMaterial(s: StructuralState, name: string, fallback: string): Partial<StructuralState> {
+  if (s.customMaterials.length <= 1) return {};
+  return {
+    customMaterials: s.customMaterials.filter((m) => m.name !== name),
+    material: s.material === name ? fallback : s.material,
+    section: mapWallMaterials(s.section, (m) => (m === name ? "" : m)),
+  };
 }
 
 /** Nodes and walls of a "thin_walled" section object (the Python channel where they are missing). */
@@ -118,26 +134,65 @@ export function thinWalledGeometry(section: SectionValues): ShearGeometry {
   };
 }
 
-/** Message for a drawn polygon with a loop under 3 points or drawn walls that are not a valid section; null otherwise. */
-export function customSectionError(section: SectionValues): string | null {
-  if (section.shape === "thin_walled") return shearError(thinWalledGeometry(section));
-  if (section.shape !== "custom") return null;
-  for (const [k, l] of loopsOf(customLoops(section)).entries()) {
-    const e = loopError(l, k);
-    if (e) return e;
+/** Names of the materials the section is made of, in order of first use: one unless the Custom cross section gives walls their own. */
+export function sectionMaterials(s: StructuralState): string[] {
+  if (s.section.shape !== "thin_walled") return [s.material];
+  const names = [...new Set(thinWalledGeometry(s.section).walls.map((w) => w.material || s.material))];
+  return names.length ? names : [s.material];
+}
+
+/** Custom materials that the section refers to (main material and walls): their values travel in a shared link. */
+export function usedCustomNames(s: StructuralState): string[] {
+  const custom = new Set(s.customMaterials.map((m) => m.name));
+  return sectionMaterials(s).filter((n) => custom.has(n));
+}
+
+/** Short name of the section for headings: the profile, or the shape in words. */
+export function sectionLabel(section: SectionValues): string {
+  if (section.shape === "profile") return String(section.profile);
+  return section.shape === "thin_walled" ? "custom cross section" : section.shape.replace(/_/g, " ");
+}
+
+const CUSTOM_MATERIALS_KEY = "aa-custom-materials";
+const OLD_CUSTOM_MATERIAL_KEY = "aa-custom-material"; // before named materials: one material, always "Custom"
+
+/** Custom materials the user last had (localStorage; the old single material becomes the entry "Custom"), or null. */
+export function loadCustomMaterials(): CustomMaterial[] | null {
+  try {
+    const raw = localStorage.getItem(CUSTOM_MATERIALS_KEY);
+    if (raw) return normalizeCustomMaterials(JSON.parse(raw));
+    const old = localStorage.getItem(OLD_CUSTOM_MATERIAL_KEY);
+    return old ? [{ ...normalizeCustomMaterial(JSON.parse(old), DEFAULT_CUSTOM_MATERIAL), name: CUSTOM_MATERIAL }] : null;
+  } catch {
+    return null;
   }
-  return null;
 }
 
-/** Material part of the tool inputs: custom values only for the "Custom" material. */
+export function saveCustomMaterials(list: CustomMaterial[]): void {
+  try {
+    localStorage.setItem(CUSTOM_MATERIALS_KEY, JSON.stringify(list));
+  } catch {
+    /* private mode: just not remembered */
+  }
+}
+
+/** True when a decoded link still carries the removed drawn-polygon section. */
+export const hasRemovedShape = (partial: Record<string, unknown>): boolean =>
+  !!partial.section && typeof partial.section === "object" && (partial.section as Record<string, unknown>).shape === "custom";
+
+/** Message for drawn walls that are not a valid section; null otherwise. */
+export function customSectionError(section: SectionValues): string | null {
+  return section.shape === "thin_walled" ? shearError(thinWalledGeometry(section)) : null;
+}
+
+/** Material part of the tool inputs: the main material's name and the whole list of custom materials. */
 function materialInputs(s: StructuralState): Record<string, unknown> {
-  return { material: s.material, ...(s.material === CUSTOM_MATERIAL ? { custom_material: s.customMaterial } : {}) };
+  return { material: s.material, custom_materials: s.customMaterials };
 }
 
-/** Section object for the tools; the drawn polygon always carries its outline and holes, drawn walls their nodes and walls. */
+/** Section object for the tools; the Custom cross section always carries its nodes and walls. */
 function sectionObject(s: StructuralState): SectionValues {
-  if (s.section.shape === "thin_walled") return { ...s.section, ...thinWalledGeometry(s.section) };
-  return s.section.shape === "custom" ? { ...s.section, ...customLoops(s.section) } : s.section;
+  return s.section.shape === "thin_walled" ? { ...s.section, ...thinWalledGeometry(s.section) } : s.section;
 }
 
 const TORSION_DEFAULTS: TorsionValues = {
@@ -238,12 +293,12 @@ export function defaultState(
   sectionDefaults: Record<string, unknown>, beamDefaults: Record<string, unknown>, torsionDefaults: Record<string, unknown> = {},
   poles: PoleModel = DEFAULT_POLE_MODEL,
 ): StructuralState {
-  const { section, material, custom_material: beamCustom, ...beam } = beamDefaults;
-  const { section: _s, material: _m, custom_material: _c, ...torsion } = torsionDefaults;
+  const { section, material, custom_material: _bc, custom_materials: beamCustoms, ...beam } = beamDefaults;
+  const { section: _s, material: _m, custom_material: _c, custom_materials: _cs, ...torsion } = torsionDefaults;
   return {
     section: { ...(section as SectionValues) },
     material: String(material ?? sectionDefaults.material ?? "Steel"),
-    customMaterial: normalizeCustomMaterial(sectionDefaults.custom_material ?? beamCustom, DEFAULT_CUSTOM_MATERIAL),
+    customMaterials: normalizeCustomMaterials(sectionDefaults.custom_materials ?? beamCustoms) ?? [{ ...DEFAULT_CUSTOM_MATERIAL }],
     beam: beam as unknown as BeamValues,
     torsion: torsionFromSchema(torsion),
     poles,
@@ -253,11 +308,15 @@ export function defaultState(
 
 /** Merge a (possibly partial) decoded URL state onto the defaults. */
 export function mergeState(defaults: StructuralState, partial: Record<string, unknown>): StructuralState {
-  const p = partial as Partial<StructuralState>;
+  const p = partial as Partial<StructuralState> & { customMaterial?: unknown };
+  // the removed drawn polygon (shape "custom") falls back to the default section; its points and holes are never kept
+  const { points: _pts, holes: _holes, ...sec } = (hasRemovedShape(partial) ? {} : (p.section ?? {})) as SectionValues;
   return {
-    section: { ...defaults.section, ...(p.section ?? {}) },
+    section: { ...defaults.section, ...sec },
     material: typeof p.material === "string" ? p.material : defaults.material,
-    customMaterial: normalizeCustomMaterial(p.customMaterial, defaults.customMaterial),
+    // old links carry one "customMaterial": it becomes the entry "Custom"
+    customMaterials: normalizeCustomMaterials(p.customMaterials)
+      ?? (p.customMaterial ? [{ ...normalizeCustomMaterial(p.customMaterial, DEFAULT_CUSTOM_MATERIAL), name: CUSTOM_MATERIAL }] : defaults.customMaterials),
     beam: { ...defaults.beam, ...(p.beam ?? {}) },
     torsion: mergeTorsion(defaults.torsion, p.torsion),
     poles: normalizeModel(p.poles) ?? defaults.poles,
@@ -277,8 +336,8 @@ export function stateDiff(state: StructuralState, defaults: StructuralState): Re
   const beam = diff(state.beam as unknown as Record<string, unknown>, defaults.beam as unknown as Record<string, unknown>);
   if (Object.keys(sec).length) out.section = sec;
   if (state.material !== defaults.material) out.material = state.material;
-  // the custom values always travel with the "Custom" material, so a link never picks up the receiver's saved values
-  if (state.material === CUSTOM_MATERIAL) out.customMaterial = state.customMaterial;
+  // the custom materials always travel when the section uses one, so a link never picks up the receiver's saved values
+  if (usedCustomNames(state).length) out.customMaterials = state.customMaterials;
   if (Object.keys(beam).length) out.beam = beam;
   const torsion = diff(state.torsion as unknown as Record<string, unknown>, defaults.torsion as unknown as Record<string, unknown>);
   // `loads` always travels with any torsion change: its absence marks an old { length, torque, position } link
@@ -292,20 +351,22 @@ export function stateDiff(state: StructuralState, defaults: StructuralState): Re
 /** Inputs from an old `#/tool/<id>?i=` link turned into the page's state shape. */
 export function fromToolInputs(toolId: string, values: Record<string, unknown>): Record<string, unknown> {
   if (toolId === SECTION_TOOL) {
-    const { material, custom_material, ...section } = values;
+    const { material, custom_material, custom_materials, ...section } = values;
     return {
       ...(Object.keys(section).length ? { section } : {}), ...(material !== undefined ? { material } : {}),
       ...(custom_material !== undefined ? { customMaterial: custom_material } : {}),
+      ...(custom_materials !== undefined ? { customMaterials: custom_materials } : {}),
     };
   }
   if (toolId === POLE_TOOL) return Object.keys(values).length ? { poles: values } : {};
   if (toolId === SHEAR_TOOL) return Object.keys(values).length ? { shear: values } : {};
-  const { section, material, custom_material, ...rest } = values;
+  const { section, material, custom_material, custom_materials, ...rest } = values;
   const key = toolId === TORSION_TOOL ? "torsion" : "beam";
   return {
     ...(section !== undefined ? { section } : {}),
     ...(material !== undefined ? { material } : {}),
     ...(custom_material !== undefined ? { customMaterial: custom_material } : {}),
+    ...(custom_materials !== undefined ? { customMaterials: custom_materials } : {}),
     ...(Object.keys(rest).length ? { [key]: rest } : {}),
   };
 }
@@ -335,12 +396,9 @@ export function torsionError(t: TorsionValues, shear?: ShearGeometry, sectionSha
     const e = shearError(shear);
     if (e) return `Drawn section: ${e}`;
   }
-  if (t.section_source === "library" && sectionShape === "custom") {
-    return 'A drawn polygon (tab 1) has no torsion solution: choose "Drawn section (tab 5)" as the section source.';
-  }
   if (t.section_source === "library" && sectionShape === "thin_walled" && section) {
     const e = customSectionError(section);
-    if (e) return `Drawn walls (tab 1): ${e}`;
+    if (e) return `Custom cross section (tab 1): ${e}`;
   }
   return null;
 }
@@ -1087,3 +1145,32 @@ export function seriesValues(walls: ShearWallData[], series: FlowSeries, quantit
 }
 
 export const maxAbs = (values: number[][]): number => Math.max(0, ...values.flat().filter(Number.isFinite).map(Math.abs));
+
+// ---------------- bending stress per material part (Custom cross section with several materials) ----------------
+
+/** One part of the section for the bending stresses (heights from the section bottom; n = E_i / E of the main material). */
+export type StressPart = { name: string; material: string; n: number; y_min: number; y_max: number; f_t: number; f_c: number };
+
+/** Parts from the beam result's `stress_parts` (a missing strength, null from Python, becomes NaN). */
+export function parseStressParts(v: unknown): StressPart[] {
+  if (!Array.isArray(v)) return [];
+  return v.filter((p): p is Record<string, unknown> => !!p && typeof p === "object").map((p) => ({
+    name: String(p.name ?? ""), material: String(p.material ?? ""), n: numOr(p.n), y_min: numOr(p.y_min), y_max: numOr(p.y_max),
+    f_t: numOr(p.f_t), f_c: numOr(p.f_c),
+  }));
+}
+
+/** More than one material: the stress view then draws every part with its own stress range. */
+export const isComposite = (parts: StressPart[]): boolean => new Set(parts.map((p) => p.material)).size > 1;
+
+/**
+ * Stress at the top and bottom of each part at one station, tension +. With K = M / I_eq, σ = n K (y_n − y);
+ * K follows from the stress of the outer top fibre (the part reaching the top, the stiffer one on a tie).
+ */
+export function partStresses(parts: StressPart[], sigmaTop: number, yNeutral: number): { part: StressPart; top: number; bottom: number }[] {
+  if (!parts.length) return [];
+  const topPart = parts.reduce((a, b) => (b.y_max > a.y_max || (b.y_max === a.y_max && Math.abs(b.n) > Math.abs(a.n)) ? b : a));
+  const d = yNeutral - topPart.y_max;
+  const k = Math.abs(d) > 1e-12 && topPart.n !== 0 ? sigmaTop / (topPart.n * d) : 0;
+  return parts.map((part) => ({ part, top: part.n * k * (yNeutral - part.y_max), bottom: part.n * k * (yNeutral - part.y_min) }));
+}

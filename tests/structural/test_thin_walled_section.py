@@ -106,7 +106,7 @@ def test_tool_section_properties_thin_walled():
     tool = get_tool("structural.section_properties")
     inp = tool.parse({"shape": "thin_walled"})
     res = tool.func(inp)
-    assert res.designation == "Drawn walls"
+    assert res.designation == "Custom cross section"
     assert res.J_torsion == pytest.approx(0.2 * 0.002**3 / 3)
     json.dumps([c.to_dict() for c in tool.make_charts(inp, res)], allow_nan=False)
 

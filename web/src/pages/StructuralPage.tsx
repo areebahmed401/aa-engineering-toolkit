@@ -2,14 +2,14 @@
 // + pole plan (kinematic movability) of a drawn planar system + shear flow of thin-walled sections.
 // All numbers come from the Python tools structural.section_properties, structural.beam_analysis, structural.torsion,
 // structural.pole_plan and structural.shear_flow.
-import { BookOpen, Calculator, Check, CircleAlert, CircleCheck, FileDown, Link2, Plus, RotateCcw, Trash2, TriangleAlert } from "lucide-react";
+import { BookOpen, Calculator, Check, CircleAlert, CircleCheck, FileDown, Link2, Plus, RotateCcw, Trash2, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Navigate, useParams, useSearchParams } from "react-router-dom";
 import { ChartView } from "../components/ChartView";
 import { FbdDiagram } from "../components/FbdDiagram";
+import { MaterialsEditor, modulusConv } from "../components/MaterialsEditor";
 import { NumberInput, type Conversion } from "../components/NumberInput";
 import { PolePlanEditor } from "../components/PolePlanEditor";
-import { PolygonEditor } from "../components/PolygonEditor";
 import { ShearFlowEditor } from "../components/ShearFlowEditor";
 import { PolePlanPanel } from "../components/PolePlanPanel";
 import { SectionDrawing } from "../components/SectionDrawing";
@@ -24,9 +24,10 @@ import { download, markdownReport } from "../lib/report";
 import { hasMembers, parsePoleResult, poleReportExtra } from "../lib/polplan";
 import { defaultValues, fieldsFromSchema } from "../lib/schema";
 import {
-  BEAM_TOOL, beamInputs, CUSTOM_MATERIAL, customLoops, customSectionError, defaultState, determinacy, fromToolInputs, LOAD_UNITS, loadCustomMaterial, loadErrors, mergeState,
-  SECTION_TOOL, POLE_TOOL, polesInputs, saveCustomMaterial, sectionInputs, shapeMeta, shearError, shearInputs, SHEAR_TOOL, stateDiff, stressAt, SUPPORTS, thinWalledGeometry, TORSION_TOOL, torsionError,
-  torsionInputs, type BeamValues, type CustomMaterial, type FbdFormat, type Load, type LoadKind, type Reactions, type StructuralState, type SupportKind,
+  addCustomMaterial, BEAM_TOOL, beamInputs, customSectionError, defaultState, deleteCustomMaterial, determinacy, fromToolInputs, hasRemovedShape, isComposite, LOAD_UNITS,
+  loadCustomMaterials, loadErrors, mergeState, NEW_MATERIAL, parseStressParts, renameCustomMaterial, SECTION_TOOL, POLE_TOOL, polesInputs, saveCustomMaterials, sectionInputs,
+  sectionLabel, sectionMaterials, shapeMeta, shearError, shearInputs, SHEAR_TOOL, stateDiff, stressAt, SUPPORTS, thinWalledGeometry, TORSION_TOOL, torsionError,
+  torsionInputs, type BeamValues, type FbdFormat, type Load, type LoadKind, type Reactions, type StructuralState, type SupportKind,
 } from "../lib/structural";
 import type { ResultField, RunError, RunResponse } from "../lib/types";
 import { decodeInputs, encodeInputs } from "../lib/urlState";
@@ -43,12 +44,7 @@ export const STRUCTURAL_PAGE_TOOLS = new Set(Object.keys(TAB_OF));
 
 const fmtWith = (c: Conversion) => (v: number) => `${formatNumber(c.fromSI(v))} ${c.unit}`;
 
-/** Young's modulus in GPa (Msi). */
-const modulusConv = (system: UnitSystem): Conversion => {
-  const f = system === "SI" ? 1e9 : 6.894757293168e9;
-  return { unit: system === "SI" ? "GPa" : "Msi", toSI: (v) => v * f, fromSI: (v) => v / f };
-};
-/** Grid snap steps of the polygon editor: 1, 2, 5, 10, 20 mm (0.05, 0.1, 0.25, 0.5, 1 in). */
+/** Grid snap steps of the wall editor: 1, 2, 5, 10, 20 mm (0.05, 0.1, 0.25, 0.5, 1 in). */
 const SNAP_SI = [0.001, 0.002, 0.005, 0.01, 0.02];
 const SNAP_IMPERIAL = [0.00127, 0.00254, 0.00635, 0.0127, 0.0254];
 
@@ -100,6 +96,7 @@ export function StructuralPage() {
   const [stored, setStored] = useState<Partial<Record<Tab, Stored>>>({});
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [removedShape, setRemovedShape] = useState(false); // an old link carried the removed drawn polygon
   const written = useRef<string | null | undefined>(undefined); // last `i` this page put in the URL
   const runId = useRef(0);
 
@@ -109,9 +106,10 @@ export function StructuralPage() {
     written.current = urlI;
     const decoded = decodeInputs(urlI);
     const next = mergeState(defaults, decoded);
-    // a link without custom-material values starts from the last custom material this browser used
-    const saved = loadCustomMaterial();
-    setState(saved && !("customMaterial" in decoded) ? { ...next, customMaterial: saved } : next);
+    // a link without custom materials starts from the custom materials this browser used last
+    const saved = loadCustomMaterials();
+    setRemovedShape(hasRemovedShape(decoded));
+    setState(saved && !("customMaterials" in decoded) && !("customMaterial" in decoded) ? { ...next, customMaterials: saved } : next);
   }, [defaults, urlI]);
 
   const encoded = state && defaults ? encodeInputs(stateDiff(state, defaults), {}) : "";
@@ -230,6 +228,15 @@ export function StructuralPage() {
         </div>
       </header>
 
+      {removedShape && (
+        <div className="flex items-start justify-between gap-3 rounded-xl border border-warn/40 bg-warn/10 p-3 text-sm" role="status" data-testid="removed-shape-notice">
+          <span>The drawn polygon was removed; use Custom cross section.</span>
+          <button type="button" className="rounded p-0.5 text-muted hover:text-ink" aria-label="Dismiss" data-testid="removed-shape-dismiss" onClick={() => setRemovedShape(false)}>
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       {tab === "section"
         ? <SectionTab state={state} update={update} meta={meta} profiles={choices?.profiles ?? []} metals={choices?.materials.metal ?? []} response={response} units={units} />
         : tab === "beam"
@@ -300,7 +307,6 @@ const SHAPE_ICONS: Record<string, string> = {
   t_beam: "M4 4h16v3.5h-6.25V20h-3.5V7.5H4z",
   z_beam: "M5 3h8.5v15H19v3h-8.5V6H5z",
   l_beam: "M6 3h3.5v14.5H19V21H6z",
-  custom: "M4 17l3-11 8-3 5 9-4 8z M10 11l5-2 1 4-4 2z",
   thin_walled: "M18 4h-8v16h8v-2.2h-5.8V6.2H18z",
   profile: "M5 3h14v2.5h-5.75v13H19V21H5v-2.5h5.75v-13H5z",
 };
@@ -316,16 +322,33 @@ function SectionTab({ state, update, meta, profiles, metals, response, units }: 
   const errors: Record<string, string> = {};
   if (response && !response.ok) for (const f of response.error.fields ?? []) errors[f.loc[f.loc.length - 1]] = f.msg;
   const customErr = customSectionError(state.section);
-  const shown = customErr ? null : response; // a polygon with a loop of < 3 points is not sent: its warning is in the editor
+  const shown = customErr ? null : response; // walls that are not a valid section are not sent: the warning is in the editor
   const chart = shown?.ok ? shown.charts.find((c) => c.id === "section") : undefined;
-  const custom = state.material === CUSTOM_MATERIAL;
-  const setCustom = (p: Partial<CustomMaterial>) => {
-    const m = { ...state.customMaterial, ...p };
-    saveCustomMaterial(m);
-    update({ customMaterial: m });
+  const customNames = state.customMaterials.map((m) => m.name);
+  const [editing, setEditing] = useState<string | null>(null); // custom material open in the editor, independent of the main material
+  const editName = customNames.includes(editing ?? "") ? editing! : customNames[0];
+  const composite = sectionMaterials(state).length > 1;
+  // the custom list is saved as soon as the user edits it (a link opened from someone else does not overwrite it)
+  const editMaterials = (f: (s: StructuralState) => Partial<StructuralState>) =>
+    update((s) => {
+      const p = f(s);
+      if (p.customMaterials) saveCustomMaterials(p.customMaterials);
+      return p;
+    });
+  const pickMaterial = (v: string) => {
+    if (v !== NEW_MATERIAL) return update({ material: v });
+    const added = addCustomMaterial(state.customMaterials); // shortcut: also opens it in the editor
+    setEditing(added.name);
+    editMaterials(() => ({ customMaterials: added.list, material: added.name }));
   };
-  const cm = state.customMaterial;
-  const density = unitConv("kg/m^3", units);
+  const newMaterial = () => {
+    const added = addCustomMaterial(state.customMaterials);
+    setEditing(added.name);
+    editMaterials(() => ({ customMaterials: added.list }));
+  };
+  const wallMaterials = [
+    { value: "", label: "(main)" }, ...metals.map((m) => ({ value: m, label: m })), ...customNames.map((n) => ({ value: n, label: n })),
+  ];
 
   return (
     <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
@@ -354,32 +377,41 @@ function SectionTab({ state, update, meta, profiles, metals, response, units }: 
             ),
           )}
           <Select label="Material" value={state.material} testId="field-material"
-            options={[...metals.map((m) => ({ value: m, label: m })), { value: CUSTOM_MATERIAL, label: "Custom…" }]} onChange={(v) => update({ material: v })} />
-          {custom && (
-            <>
-              <NumberInput label="Young's modulus E" value={cm.E} conv={modulusConv(units)} positive testId="field-custom-E" onChange={(v) => setCustom({ E: v ?? 0 })} />
-              <NumberInput label="Poisson's ratio ν" value={cm.nu} conv={{ unit: "", toSI: (v) => v, fromSI: (v) => v }} positive testId="field-custom-nu" onChange={(v) => setCustom({ nu: v ?? 0 })} />
-              <NumberInput label="Density ρ" value={cm.rho} conv={density} positive testId="field-custom-rho" onChange={(v) => setCustom({ rho: v ?? 0 })} />
-              <NumberInput label="Yield strength fy" value={cm.yield_strength} conv={stressConv(units)} positive testId="field-custom-yield" onChange={(v) => setCustom({ yield_strength: v ?? 0 })} />
-            </>
-          )}
+            options={[...metals.map((m) => ({ value: m, label: m })), ...customNames.map((n) => ({ value: n, label: n })), { value: NEW_MATERIAL, label: "New custom material…" }]}
+            onChange={pickMaterial} />
         </div>
         <p className="mt-4 text-xs text-muted">
-          {shape === "custom" ? "Draw the outline (and holes) below; coordinates are measured from your own origin, z to the right and y up."
-            : shape === "thin_walled" ? "Draw the walls' mid-lines below and type each wall's thickness h; the material's G is used. Axes: x₂ right, x₃ down."
+          {shape === "thin_walled" ? "Draw the walls' mid-lines below, type each wall's thickness h and pick its material. Axes: x₂ right, x₃ down."
             : "Only the dimensions this shape uses are shown. Bending about the horizontal axis is the strong axis (Iyy)."}
         </p>
       </Card>
 
-      {shape === "custom" && (
-        <Card title="Draw the section">
-          <PolygonEditor value={customLoops(state.section)} lengthConv={small} snapChoices={units === "SI" ? SNAP_SI : SNAP_IMPERIAL}
-            onChange={(v) => update((st) => ({ section: { ...st.section, points: v.points, holes: v.holes } }))} />
-        </Card>
-      )}
+      <Card title="Custom materials" aside={
+        <button type="button" className="btn-ghost px-2 py-1 text-xs" data-testid="custom-material-new" onClick={newMaterial}>
+          <Plus className="h-3.5 w-3.5" /> New
+        </button>
+      }>
+        <div className="mb-4 flex flex-wrap gap-1.5" role="tablist" aria-label="Custom materials" data-testid="custom-materials">
+          {customNames.map((n) => (
+            <button key={n} type="button" role="tab" aria-selected={n === editName} data-testid={`material-tab-${n}`}
+              className={cn("rounded-lg border px-2.5 py-1 text-xs transition", n === editName ? "border-primary bg-primary/10 text-primary-ink" : "border-border text-muted hover:border-primary/50 hover:text-ink")}
+              onClick={() => setEditing(n)}>
+              {n}
+            </button>
+          ))}
+        </div>
+        <MaterialsEditor materials={state.customMaterials} selected={editName} library={metals} units={units}
+          onChange={(name, patch) => editMaterials((s) => ({ customMaterials: s.customMaterials.map((m) => (m.name === name ? { ...m, ...patch } : m)) }))}
+          onRename={(from, to) => {
+            if (editName === from) setEditing(to);
+            editMaterials((s) => renameCustomMaterial(s, from, to));
+          }}
+          onDelete={(name) => editMaterials((s) => deleteCustomMaterial(s, name, metals.includes("Steel") ? "Steel" : (metals[0] ?? "Steel")))} />
+        <p className="mt-3 text-xs text-muted">Pick a custom material as the main material above, or per wall in the Custom cross section. Blank f_t / f_c use the yield strength.</p>
+      </Card>
 
       {shape === "thin_walled" && (
-        <Card title="Draw the walls" aside={
+        <Card title="Custom cross section" aside={
           <button type="button" className="btn-ghost px-2 py-1 text-xs" data-testid="walls-copy-shear"
             onClick={() => update((st) => ({ section: { ...st.section, nodes: st.shear.nodes, walls: st.shear.walls } }))}>
             Copy from Shear-flow tab
@@ -388,7 +420,7 @@ function SectionTab({ state, update, meta, profiles, metals, response, units }: 
           <ShearFlowEditor
             value={thinWalledGeometry(state.section)} onChange={(g) => update((st) => ({ section: { ...st.section, nodes: g.nodes, walls: g.walls } }))}
             centroid={null} lengthConv={small} modulusConv={modulusConv(units)}
-            snapChoices={units === "SI" ? SNAP_SI : SNAP_IMPERIAL} error={customErr} hideG />
+            snapChoices={units === "SI" ? SNAP_SI : SNAP_IMPERIAL} error={customErr} hideG materialOptions={wallMaterials} />
         </Card>
       )}
       </div>
@@ -401,8 +433,14 @@ function SectionTab({ state, update, meta, profiles, metals, response, units }: 
           <div className="grid grid-cols-1 items-start gap-5 2xl:grid-cols-2" data-testid="results">
             {chart && <SectionDrawing chart={chart} length={fmtWith(small)}
               dims={fields.filter(([n]) => n !== "profile").map(([n, l]) => ({ label: l.split(" ").pop()!, value: fmtWith(small)(state.section[n] as number) }))} />}
-            <PropertyTable fields={shown.result.fields} units={units} />
+            <PropertyTable fields={shown.result.fields} units={units} composite={composite} />
           </div>
+        )}
+        {shown?.ok && composite && (
+          <p className="mt-4 text-xs text-muted" data-testid="composite-note">
+            Transformed section, perfect bond between materials. A, I and J are equivalent values in the main material ({state.material});
+            EI, EA and GJ are the true stiffnesses of the whole section.
+          </p>
         )}
       </Card>
     </div>
@@ -411,18 +449,21 @@ function SectionTab({ state, update, meta, profiles, metals, response, units }: 
 
 const HIDDEN = new Set(["shape", "designation"]);
 
-function PropertyTable({ fields, units }: { fields: ResultField[]; units: UnitSystem }) {
+/** Result shown only for sections of several materials (otherwise it equals the area above). */
+const COMPOSITE_ONLY = new Set(["A_geom"]);
+
+function PropertyTable({ fields, units, composite }: { fields: ResultField[]; units: UnitSystem; composite: boolean }) {
   const small = smallLength(units);
   return (
     <table className="w-full text-sm" data-testid="property-table">
       <tbody>
         {/* null = NaN from Python (e.g. torsion constants of a drawn polygon): shown as n/a */}
-        {fields.filter((f) => f.summary && (typeof f.value === "number" || f.value === null) && !HIDDEN.has(f.name)).map((f) => {
+        {fields.filter((f) => f.summary && (typeof f.value === "number" || f.value === null) && !HIDDEN.has(f.name) && (composite || !COMPOSITE_ONLY.has(f.name))).map((f) => {
           const conv = f.unit === "m" ? small : unitConv(f.unit, units);
           const na = typeof f.value !== "number";
           return (
             <tr key={f.name} className="border-b border-border last:border-0" data-testid={`result-${f.name}`}>
-              <td className="py-1.5 pr-3 text-muted">{f.label}</td>
+              <td className="py-1.5 pr-3 text-muted">{f.name === "A_geom" ? "Geometric area Σ Aᵢ" : f.label}</td>
               <td className="py-1.5 text-right font-mono font-semibold">{na ? "n/a" : formatNumber(conv.fromSI(f.value as number))}</td>
               <td className="py-1.5 pl-2 text-xs text-muted">{f.unit && !na ? conv.unit : ""}</td>
             </tr>
@@ -461,7 +502,7 @@ function BeamTab({ state, update, response, units, onEditSection }: {
   const reactions: Reactions | null = r && det.status !== "mechanism"
     ? { Ay: r.Ay?.value as number | null, MA: r.MA?.value as number | null, By: r.By?.value as number | null, MB: r.MB?.value as number | null }
     : null;
-  const sectionName = state.section.shape === "profile" ? String(state.section.profile) : state.section.shape === "custom" ? "drawn polygon" : state.section.shape.replace(/_/g, " ");
+  const sectionName = sectionLabel(state.section);
   const customErr = customSectionError(state.section);
 
   return (
@@ -469,7 +510,7 @@ function BeamTab({ state, update, response, units, onEditSection }: {
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
         <Card title="Beam" aside={
           <button type="button" className="text-xs text-primary-ink hover:underline" onClick={onEditSection}>
-            Section: <span className="font-medium capitalize">{sectionName}</span> · {state.material} (edit)
+            Section: <span className="font-medium capitalize">{sectionName}</span> · {sectionMaterials(state).join(" / ")} (edit)
           </button>}>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <NumberInput label="Span L" value={beam.length} conv={span} positive testId="field-length" onChange={(v) => setBeam({ length: v ?? 0 })} />
@@ -583,6 +624,9 @@ function Stat({ label, value, sub, testId }: { label: string; value: string; sub
   );
 }
 
+/** Utilisation bar colour: green below 80 %, amber below 100 %, red above. */
+const utilBarColor = (u: number | null) => (u === null ? "bg-muted" : u < 0.8 ? "bg-ok" : u < 1 ? "bg-warn" : "bg-fail");
+
 function BeamResults({ response, units }: { response: RunResponse | null; units: UnitSystem }) {
   if (!response) return null;
   if (!response.ok) return <ErrorBox message={response.error.message} />;
@@ -597,7 +641,12 @@ function BeamResults({ response, units }: { response: RunResponse | null; units:
   const force = unitConv("N", units);
   const moment = unitConv("N·m", units);
   const util = num("utilisation");
-  const utilColor = util === null ? "bg-muted" : util < 0.8 ? "bg-ok" : util < 1 ? "bg-warn" : "bg-fail";
+  const utilColor = utilBarColor(util);
+  const parts = parseStressParts(r.stress_parts?.value);
+  const composite = isComposite(parts);
+  const stress = stressConv(units);
+  const partOf = (nameField: string) => parts.find((p) => p.name === r[nameField]?.value);
+  const tcSub = (xField: string, partField: string) => [at(xField), composite ? String(r[partField]?.value ?? "") : ""].filter(Boolean).join(" · ");
   const reactions = [
     { n: "Ay", label: "R_A (left vertical)", c: force }, { n: "MA", label: "M_A (left moment)", c: moment },
     { n: "By", label: "R_B (right vertical)", c: force }, { n: "MB", label: "M_B (right moment)", c: moment },
@@ -625,11 +674,11 @@ function BeamResults({ response, units }: { response: RunResponse | null; units:
         <Card title="Bending stress">
           <div className="grid grid-cols-2 gap-2">
             <Stat label="Max bending stress" value={show("max_bending_stress", stressConv(units))} sub={at("x_max_moment")} testId="result-max_bending_stress" />
-            <Stat label="Yield strength fy" value={show("yield_strength", stressConv(units))} />
+            <Stat label={composite ? "Yield strength fy (main material)" : "Yield strength fy"} value={show("yield_strength", stressConv(units))} />
           </div>
           <div className="mt-3" data-testid="result-utilisation">
             <div className="mb-1 flex justify-between text-xs">
-              <span className="text-muted">Utilisation σ / fy</span>
+              <span className="text-muted">Utilisation {composite ? "(max of tension, compression)" : "σ / fy"}</span>
               <span className={cn("font-mono font-semibold", util !== null && util >= 1 && "text-fail")}>{util === null ? "—" : `${formatNumber(util * 100, 3)} %`}</span>
             </div>
             <div className="h-2.5 overflow-hidden rounded-full bg-bg">
@@ -639,6 +688,43 @@ function BeamResults({ response, units }: { response: RunResponse | null; units:
           </div>
         </Card>
       </div>
+
+      <Card title="Tension / compression">
+        <div className="grid grid-cols-1 gap-6 md:grid-cols-2" data-testid="tension-compression">
+          {([
+            { id: "tension", title: "Tension", maxField: "max_tension", xField: "x_max_tension", partField: "tension_part", utilField: "utilisation_tension", utilPart: "utilisation_tension_part", strength: "f_t" },
+            { id: "compression", title: "Compression", maxField: "max_compression", xField: "x_max_compression", partField: "compression_part", utilField: "utilisation_compression", utilPart: "utilisation_compression_part", strength: "f_c" },
+          ] as const).map((c) => {
+            const u = num(c.utilField);
+            const gov = partOf(c.utilPart);
+            const f = gov ? gov[c.strength] : NaN;
+            return (
+              <div key={c.id} className="space-y-3" data-testid={`tc-${c.id}`}>
+                <Stat label={`Max ${c.title.toLowerCase()}`} value={show(c.maxField, stress)} sub={tcSub(c.xField, c.partField)} testId={`result-${c.maxField}`} />
+                <div data-testid={`result-${c.utilField}`}>
+                  <div className="mb-1 flex justify-between text-xs">
+                    <span className="text-muted">{c.id === "tension" ? "Tension utilisation σt / f_t" : "Compression utilisation |σc| / f_c"}</span>
+                    <span className={cn("font-mono font-semibold", u !== null && u >= 1 && "text-fail")}>{u === null ? "—" : `${formatNumber(u * 100, 3)} %`}</span>
+                  </div>
+                  <div className="h-2.5 overflow-hidden rounded-full bg-bg">
+                    <div className={cn("h-full rounded-full transition-all", utilBarColor(u))} style={{ width: `${Math.min(100, (u ?? 0) * 100)}%` }} />
+                  </div>
+                  {gov && (
+                    <p className="mt-1 text-xs text-muted" data-testid={`util-${c.id}-part`}>
+                      {composite ? `Governed by ${gov.name}, ` : ""}{gov.material} {c.strength === "f_t" ? "f_t" : "f_c"} = {Number.isFinite(f) ? `${formatNumber(stress.fromSI(f))} ${stress.unit}` : "—"}
+                    </p>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        {composite && (
+          <p className="mt-4 text-xs text-muted" data-testid="composite-note-beam">
+            Transformed section, perfect bond between materials: σᵢ = nᵢ M (yₙ − y) / I_eq with nᵢ = Eᵢ / E of the main material ({String(r.section?.value ?? "")} section).
+          </p>
+        )}
+      </Card>
 
       <StressCard key={String(num("x_max_moment"))} response={response} units={units} />
 
@@ -666,6 +752,8 @@ function StressCard({ response, units }: { response: Extract<RunResponse, { ok: 
   const moments = arr(r.moment?.value);
   const cTop = r.c_top?.value as number;
   const cBottom = r.c_bottom?.value as number;
+  const parts = parseStressParts(r.stress_parts?.value);
+  const yNeutral = typeof r.y_neutral?.value === "number" ? r.y_neutral.value : NaN;
   const chart = response.charts.find((c) => c.id === "section");
   const xMax = typeof r.x_max_moment?.value === "number" ? r.x_max_moment.value : 0;
   const [pick, setPick] = useState<number | null>(null);
@@ -703,11 +791,11 @@ function StressCard({ response, units }: { response: Extract<RunResponse, { ok: 
         </div>
         <div>
           <p className="mb-1 text-center text-xs font-semibold text-muted">Bending stress σ at x</p>
-          <StressSection chart={chart} cTop={cTop} cBottom={cBottom} sigmaTop={s.top} sigmaBottom={s.bottom} stress={fmtStress} />
+          <StressSection chart={chart} cTop={cTop} cBottom={cBottom} sigmaTop={s.top} sigmaBottom={s.bottom} stress={fmtStress} parts={parts} yNeutral={yNeutral} />
         </div>
       </div>
       <p className="mt-3 text-xs text-muted">
-        Strong-axis bending only; Z and L sections also bend about a tilted axis. Top fibre{" "}
+        Strong-axis bending only; Z and L sections also bend about a tilted axis. {isComposite(parts) && "Each part carries its own stress (transformed section). "}Top fibre{" "}
         <span className="font-mono text-ink" data-testid="stress-top-value">{fmtStress(s.top)}</span> ({s.top >= 0 ? "tension" : "compression"}), bottom fibre{" "}
         <span className="font-mono text-ink" data-testid="stress-bottom-value">{fmtStress(s.bottom)}</span> ({s.bottom >= 0 ? "tension" : "compression"}).
       </p>

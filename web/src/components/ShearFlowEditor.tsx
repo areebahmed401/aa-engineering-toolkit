@@ -4,7 +4,7 @@ import { Crosshair, Eraser, MousePointer2, PencilLine, Plus, Trash2, TriangleAle
 import { useEffect, useRef, useState } from "react";
 import {
   addNode, addWall, deleteNode, deleteWall, makeView, moveNode, nextFreeWall, nodeNear, SHEAR_G, SHEAR_H,
-  SHEAR_PRESETS, shearPreset, snapPoint, wallNear, wallStrokePx, type Point, type ShearGeometry, type View,
+  SHEAR_PRESETS, shearPreset, snapPoint, wallNear, wallStrokePx, type Point, type ShearGeometry, type ShearWall, type View,
 } from "../lib/structural";
 import { formatNumber } from "../lib/units";
 import { cn } from "./ui";
@@ -26,6 +26,8 @@ type Props = {
   error: string | null;
   /** Hide the wall shear modulus G (the section tab uses the material's G). */
   hideG?: boolean;
+  /** Material choices per wall ("" = the main material); given only by the Custom cross section, which then shows a Material column. */
+  materialOptions?: { value: string; label: string }[];
 };
 
 type Mode = "select" | "wall" | "delete" | "load";
@@ -77,7 +79,7 @@ function Cell({ value, conv, onChange, label, testId, integer }: {
 
 const IDENTITY: Conversion = { unit: "", toSI: (v) => v, fromSI: (v) => v };
 
-export function ShearFlowEditor({ value, onChange, load, onPlaceLoad, centroid, lengthConv, modulusConv, snapChoices, error, hideG }: Props) {
+export function ShearFlowEditor({ value, onChange, load, onPlaceLoad, centroid, lengthConv, modulusConv, snapChoices, error, hideG, materialOptions }: Props) {
   const modes = onPlaceLoad ? MODES : MODES.filter((m) => m.id !== "load");
   const [mode, setMode] = useState<Mode>("select");
   const [chain, setChain] = useState<number | null>(null);
@@ -191,7 +193,7 @@ export function ShearFlowEditor({ value, onChange, load, onPlaceLoad, centroid, 
   const hint = MODES.find((m) => m.id === mode)!.hint;
   const setNode = (k: number, p: Partial<{ x2: number; x3: number }>) =>
     onChange({ ...value, nodes: value.nodes.map((n, m) => (m === k ? { ...n, ...p } : n)) });
-  const setWall = (k: number, p: Partial<{ i: number; j: number; h: number; G: number }>) =>
+  const setWall = (k: number, p: Partial<ShearWall>) =>
     onChange({ ...value, walls: value.walls.map((w, m) => (m === k ? { ...w, ...p } : w)) });
   const free = nextFreeWall(value);
   const origin = centroid ? px(centroid) : null;
@@ -360,7 +362,7 @@ export function ShearFlowEditor({ value, onChange, load, onPlaceLoad, centroid, 
               <thead className="sticky top-0 bg-surface text-left text-muted">
                 <tr>
                   <th className="px-2 py-1 font-medium">#</th><th className="px-1 py-1 font-medium">i</th><th className="px-1 py-1 font-medium">j</th>
-                  <th className="px-1 py-1 font-medium">h [{lengthConv.unit}]</th>{!hideG && <th className="px-1 py-1 font-medium">G [{modulusConv.unit}]</th>}<th />
+                  <th className="px-1 py-1 font-medium">h [{lengthConv.unit}]</th>{!hideG && <th className="px-1 py-1 font-medium">G [{modulusConv.unit}]</th>}{materialOptions && <th className="px-1 py-1 font-medium">Material</th>}<th />
                 </tr>
               </thead>
               <tbody>
@@ -371,6 +373,15 @@ export function ShearFlowEditor({ value, onChange, load, onPlaceLoad, centroid, 
                     <td className="px-1 py-1"><Cell value={w.j} conv={IDENTITY} integer label={`Wall ${k} end node j`} testId={`shear-wall-${k}-j`} onChange={(v) => setWall(k, { j: v })} /></td>
                     <td className="px-1 py-1"><Cell value={w.h} conv={lengthConv} label={`Wall ${k} thickness h`} testId={`shear-wall-${k}-h`} onChange={(v) => { setLastH(v); setWall(k, { h: v }); }} /></td>
                     {!hideG && <td className="px-1 py-1"><Cell value={w.G} conv={modulusConv} label={`Wall ${k} shear modulus G`} testId={`shear-wall-${k}-G`} onChange={(v) => setWall(k, { G: v })} /></td>}
+                    {materialOptions && (
+                      <td className="px-1 py-1">
+                        <select className="input w-full min-w-[6rem] px-2 py-1 text-xs" aria-label={`Wall ${k} material`} data-testid={`shear-wall-${k}-material`}
+                          value={w.material ?? ""} onChange={(e) => setWall(k, { material: e.target.value })}>
+                          {!materialOptions.some((o) => o.value === (w.material ?? "")) && <option value={w.material}>{w.material}</option>}
+                          {materialOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                        </select>
+                      </td>
+                    )}
                     <td className="px-1 py-1 text-right">
                       <button type="button" className="rounded p-1 text-muted hover:text-fail" aria-label={`Delete wall ${k}`} onClick={() => onChange(deleteWall(value, k))}>
                         <Trash2 className="h-3.5 w-3.5" />
@@ -382,7 +393,7 @@ export function ShearFlowEditor({ value, onChange, load, onPlaceLoad, centroid, 
             </table>
           </div>
           <p className="mt-1 text-[11px] text-muted">
-            {hideG ? "New walls use the last thickness h; the material's shear modulus applies." : `New walls use the last thickness h and G = ${formatNumber(SHEAR_G / 1e9)} GPa.`}
+            {hideG ? `New walls use the last thickness h and the main material${materialOptions ? " (pick another per wall)" : ""}; the material's shear modulus applies.` : `New walls use the last thickness h and G = ${formatNumber(SHEAR_G / 1e9)} GPa.`}
           </p>
         </div>
       </div>

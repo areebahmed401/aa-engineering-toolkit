@@ -37,16 +37,29 @@ def beam_charts(inp, res, section=None) -> list[Chart]:
 
 
 def _bending_stress_chart(section, res) -> Chart:
-    """Linear bending stress over the depth at the section of maximum |M| (strong axis, tension +)."""
+    """
+    Linear bending stress over the depth at the section of maximum |M| (strong axis, tension +), y from the
+    neutral axis. Composite sections: one line per material, σ = n M (y_n − y)/I_eq over the heights the
+    material spans, so the stress jumps by the modular ratio where materials meet.
+    """
     x0 = res.x_max_moment
     M = float(np.interp(x0, res.x_internal, res.moment))
     y = [-section.c_bottom, section.c_top]
-    sigma = [-M * v / section.Iyy for v in y]
+    parts = res.stress_parts or [{"material": "", "n": 1.0, "y_min": 0.0, "y_max": section.height}]
+    by_mat: dict[str, list] = {}
+    for p in parts:
+        lo, hi = p["y_min"] - section.CoG_y, p["y_max"] - section.CoG_y
+        n, a, b = by_mat.get(p["material"], (p["n"], lo, hi))
+        by_mat[p["material"]] = (n, min(a, lo), max(b, hi))
+    colors = [ORANGE, ACCENT, PRIMARY, "#7C3AED", "#DB2777"]
+    series = []
+    for k, (mat, (n, lo, hi)) in enumerate(by_mat.items()):
+        name = "Bending stress" if len(by_mat) == 1 else f"Bending stress ({mat})"
+        series.append(Series(name, [-n * M * v / section.Iyy for v in (lo, hi)], [lo, hi], fill=True,
+                             color=colors[k % len(colors)]))
+    series.append(Series("Neutral axis", [0.0, 0.0], y, dash=True, color=BLUE))
     return Chart("bending_stress", f"Bending stress across the section at x = {x0:.3g} m (tension +)",
-                 "Stress", "Pa", "y", "m", series=[
-                     Series("Bending stress", sigma, y, fill=True, color=ORANGE),
-                     Series("Neutral axis", [0.0, 0.0], y, dash=True, color=BLUE),
-                 ])
+                 "Stress", "Pa", "y", "m", series=series)
 
 
 def torsion_charts(res, section=None) -> list[Chart]:

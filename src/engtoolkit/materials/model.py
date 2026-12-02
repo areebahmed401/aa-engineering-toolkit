@@ -13,6 +13,7 @@ PROPERTY_GROUPS = {
     "mechanical": {
         "E": "Pa", "nu": "", "G": "Pa", "rho": "kg/m^3",
         "yield_strength": "Pa", "ultimate_strength": "Pa", "fatigue_limit": "Pa",
+        "tensile_strength": "Pa", "compressive_strength": "Pa",
     },
     "thermal": {
         "k": "W/(m·K)", "cp": "J/(kg·K)", "alpha": "1/K", "emissivity": "", "max_service_T": "K",
@@ -124,6 +125,12 @@ class Material:
     rho = property(lambda self: self.get("rho"))
     yield_strength = property(lambda self: self.get("yield_strength"))
     ultimate_strength = property(lambda self: self.get("ultimate_strength"))
+    # Design strengths for the bending-stress utilisation: tension f_t and compression f_c, each falling back
+    # to the yield strength when the data has no "tensile_strength" / "compressive_strength"
+    tensile_strength = property(lambda self: self.get("tensile_strength", default=self.yield_strength))
+    compressive_strength = property(lambda self: self.get("compressive_strength", default=self.yield_strength))
+    f_t = tensile_strength
+    f_c = compressive_strength
     k = property(lambda self: self.get("k"))
     cp = property(lambda self: self.get("cp"))
     alpha = property(lambda self: self.get("alpha"))
@@ -138,12 +145,22 @@ class Material:
         return f"Material({self.name!r}, family={self.family!r})"
 
 
-def custom_material(E: float, nu: float, rho: float, yield_strength: float, name: str = "Custom") -> Material:
-    """Isotropic material from user-given values (SI); G = E / (2 (1 + ν)), no ultimate strength."""
+def custom_material(E: float, nu: float, rho: float, yield_strength: float, name: str = "Custom",
+                    f_t: float | None = None, f_c: float | None = None) -> Material:
+    """
+    Isotropic material from user-given values (SI); G = E / (2 (1 + ν)), no ultimate strength. ``f_t`` and
+    ``f_c`` are the tensile and compressive strengths (None = the yield strength).
+    """
     if E <= 0 or rho <= 0 or yield_strength <= 0:
         raise ValueError("E, density and yield strength must be positive")
     if not 0 <= nu < 0.5:
         raise ValueError("Poisson's ratio must be in [0, 0.5)")
-    return Material(name=name, family="custom", source="user",
-                    properties={"E": float(E), "nu": float(nu), "G": E / (2 * (1 + nu)), "rho": float(rho),
-                                "yield_strength": float(yield_strength)})
+    if (f_t is not None and f_t <= 0) or (f_c is not None and f_c <= 0):
+        raise ValueError("Tensile and compressive strengths must be positive")
+    props = {"E": float(E), "nu": float(nu), "G": E / (2 * (1 + nu)), "rho": float(rho),
+             "yield_strength": float(yield_strength)}
+    if f_t is not None:
+        props["tensile_strength"] = float(f_t)
+    if f_c is not None:
+        props["compressive_strength"] = float(f_c)
+    return Material(name=name, family="custom", source="user", properties=props)

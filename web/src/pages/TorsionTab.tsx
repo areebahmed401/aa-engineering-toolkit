@@ -8,7 +8,7 @@ import { NumberInput, type Conversion } from "../components/NumberInput";
 import { SectionDrawing } from "../components/SectionDrawing";
 import { TorsionBeamDiagram } from "../components/TorsionBeamDiagram";
 import {
-  alphaHint, cleanNoise, drawnCellCount, parseTorsionResult, torqueLoadErrors, torsionError, TORSION_SUPPORTS, type ShearGeometry,
+  alphaHint, cleanNoise, drawnCellCount, parseTorsionResult, sectionLabel, sectionMaterials, torqueLoadErrors, torsionError, TORSION_SUPPORTS, type ShearGeometry,
   type StructuralState, type TorsionResult, type TorsionSupport, type TorsionValues,
 } from "../lib/structural";
 import type { RunResponse } from "../lib/types";
@@ -63,7 +63,7 @@ export function TorsionTab({ state, update, response, units, onEditSection, onEd
   const loadErr = torqueLoadErrors(t);
   const drawn = t.section_source === "drawn";
   const cells = drawnCellCount(state.shear);
-  const sectionName = state.section.shape === "profile" ? String(state.section.profile) : state.section.shape === "custom" ? "drawn polygon" : state.section.shape.replace(/_/g, " ");
+  const sectionName = sectionLabel(state.section);
   const extraT = t.Q2 * t.e3 - t.Q3 * t.e2;
   const [offOpen, setOffOpen] = useState(t.Q2 !== 0 || t.Q3 !== 0 || t.e2 !== 0 || t.e3 !== 0);
 
@@ -91,7 +91,7 @@ export function TorsionTab({ state, update, response, units, onEditSection, onEd
               options={[{ value: "library", label: "Section from tab 1" }, { value: "drawn", label: "Drawn section (tab 5)" }]} />
             {!drawn && (
               <p className="mt-3 text-sm" data-testid="torsion-section-library">
-                <span className="font-medium capitalize">{sectionName}</span> · {state.material}{" "}
+                <span className="font-medium capitalize">{sectionName}</span> · {sectionMaterials(state).join(" / ")}{" "}
                 <button type="button" className="text-xs text-primary-ink hover:underline" onClick={onEditSection}>(edit in tab 1)</button>
               </p>
             )}
