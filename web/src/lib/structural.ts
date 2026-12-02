@@ -40,8 +40,94 @@ export type ShearGeometry = { nodes: ShearNode[]; walls: ShearWall[] };
 export type ShearValues = ShearGeometry & {
   Q2: number; Q3: number; Mt: number; load_at_shear_centre: boolean; a2: number; a3: number;
 };
-/** Everything the page edits: the section and material are shared by the first three tabs. */
-export type StructuralState = { section: SectionValues; material: string; beam: BeamValues; torsion: TorsionValues; poles: PoleModel; shear: ShearValues };
+/** User-defined material (SI), used when the material is "Custom". */
+export type CustomMaterial = { E: number; nu: number; rho: number; yield_strength: number };
+export const CUSTOM_MATERIAL = "Custom";
+export const DEFAULT_CUSTOM_MATERIAL: CustomMaterial = { E: 210e9, nu: 0.3, rho: 7850, yield_strength: 235e6 };
+/** Everything the page edits: the section and material (with its custom values) are shared by the first three tabs. */
+export type StructuralState = {
+  section: SectionValues; material: string; customMaterial: CustomMaterial; beam: BeamValues; torsion: TorsionValues; poles: PoleModel; shear: ShearValues;
+};
+
+function normalizeCustomMaterial(v: unknown, fallback: CustomMaterial): CustomMaterial {
+  const o = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
+  const n = (k: keyof CustomMaterial) => (typeof o[k] === "number" && Number.isFinite(o[k]) ? (o[k] as number) : fallback[k]);
+  return { E: n("E"), nu: n("nu"), rho: n("rho"), yield_strength: n("yield_strength") };
+}
+
+const CUSTOM_MATERIAL_KEY = "aa-custom-material";
+
+/** Last custom material the user entered (localStorage), or null. */
+export function loadCustomMaterial(): CustomMaterial | null {
+  try {
+    const raw = localStorage.getItem(CUSTOM_MATERIAL_KEY);
+    return raw ? normalizeCustomMaterial(JSON.parse(raw), DEFAULT_CUSTOM_MATERIAL) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCustomMaterial(m: CustomMaterial): void {
+  try {
+    localStorage.setItem(CUSTOM_MATERIAL_KEY, JSON.stringify(m));
+  } catch {
+    /* private mode: just not remembered */
+  }
+}
+
+// ---------------- drawn polygon section ----------------
+
+/** Vertex of a drawn polygon (m): z horizontal, y vertical up. */
+export type Pt = { z: number; y: number };
+/** 100 x 100 x 10 mm angle, the Python default of the "custom" shape. */
+export const DEFAULT_CUSTOM_POINTS: Pt[] = [
+  { z: 0, y: 0 }, { z: 0.1, y: 0 }, { z: 0.1, y: 0.01 }, { z: 0.01, y: 0.01 }, { z: 0.01, y: 0.1 }, { z: 0, y: 0.1 },
+];
+export type Loops = { points: Pt[]; holes: Pt[][] };
+
+const isPt = (p: unknown): p is Pt => !!p && typeof (p as Pt).z === "number" && typeof (p as Pt).y === "number";
+const asLoop = (v: unknown): Pt[] | null => (Array.isArray(v) ? v.filter(isPt).map((p) => ({ z: p.z, y: p.y })) : null);
+
+/** Outline and holes of a section object, with the defaults where the values are missing. */
+export function customLoops(section: SectionValues): Loops {
+  const holes = Array.isArray(section.holes) ? section.holes.map(asLoop).filter((l): l is Pt[] => l !== null) : [];
+  return { points: asLoop(section.points) ?? DEFAULT_CUSTOM_POINTS.map((p) => ({ ...p })), holes };
+}
+
+/** Outline first, then the holes. */
+export const loopsOf = (v: Loops): Pt[][] => [v.points, ...v.holes];
+
+/** Loop k (0 = outline, k >= 1 = hole k) replaced by `pts`. */
+export function setLoop(v: Loops, k: number, pts: Pt[]): Loops {
+  return k === 0 ? { ...v, points: pts } : { ...v, holes: v.holes.map((h, i) => (i === k - 1 ? pts : h)) };
+}
+
+export const loopName = (k: number) => (k === 0 ? "Outline" : `Hole ${k}`);
+
+/** Client-side check of one loop (Python does the full validation): message or null. */
+export function loopError(pts: Pt[], k: number): string | null {
+  return pts.length < 3 ? `${loopName(k)} needs at least 3 points (has ${pts.length}).` : null;
+}
+
+/** First loop with fewer than 3 points; null for other shapes. */
+export function customSectionError(section: SectionValues): string | null {
+  if (section.shape !== "custom") return null;
+  for (const [k, l] of loopsOf(customLoops(section)).entries()) {
+    const e = loopError(l, k);
+    if (e) return e;
+  }
+  return null;
+}
+
+/** Material part of the tool inputs: custom values only for the "Custom" material. */
+function materialInputs(s: StructuralState): Record<string, unknown> {
+  return { material: s.material, ...(s.material === CUSTOM_MATERIAL ? { custom_material: s.customMaterial } : {}) };
+}
+
+/** Section object for the tools; the drawn polygon always carries its outline and holes. */
+function sectionObject(s: StructuralState): SectionValues {
+  return s.section.shape === "custom" ? { ...s.section, ...customLoops(s.section) } : s.section;
+}
 
 const TORSION_DEFAULTS: TorsionValues = {
   length: 1, position: 1, mode: "restrained", section_source: "library", eta3: 1, left_support: "fixed", right_support: "free",
@@ -103,11 +189,11 @@ export function shapeMeta(tool: ToolSchema | undefined): ShapeMeta {
 // ---------------- state <-> tool inputs ----------------
 
 export function sectionInputs(s: StructuralState): Record<string, unknown> {
-  return { ...s.section, material: s.material };
+  return { ...sectionObject(s), ...materialInputs(s) };
 }
 
 export function beamInputs(s: StructuralState): Record<string, unknown> {
-  return { section: s.section, material: s.material, ...s.beam };
+  return { section: sectionObject(s), ...materialInputs(s), ...s.beam };
 }
 
 /**
@@ -118,8 +204,8 @@ export function torsionInputs(s: StructuralState): Record<string, unknown> {
   const { Q2, Q3, e2, e3, eta3, section_source, ...rest } = s.torsion;
   const drawn = section_source === "drawn";
   return {
-    ...(drawn ? {} : { section: s.section }),
-    material: s.material,
+    ...(drawn ? {} : { section: sectionObject(s) }),
+    ...materialInputs(s),
     ...rest, torque: 0, section_source,
     ...(drawn ? { nodes: s.shear.nodes, walls: s.shear.walls, eta3 } : {}),
     ...(rest.mode === "free" ? { Q2, Q3, e2, e3 } : {}),
@@ -141,11 +227,12 @@ export function defaultState(
   sectionDefaults: Record<string, unknown>, beamDefaults: Record<string, unknown>, torsionDefaults: Record<string, unknown> = {},
   poles: PoleModel = DEFAULT_POLE_MODEL,
 ): StructuralState {
-  const { section, material, ...beam } = beamDefaults;
-  const { section: _s, material: _m, ...torsion } = torsionDefaults;
+  const { section, material, custom_material: beamCustom, ...beam } = beamDefaults;
+  const { section: _s, material: _m, custom_material: _c, ...torsion } = torsionDefaults;
   return {
     section: { ...(section as SectionValues) },
     material: String(material ?? sectionDefaults.material ?? "Steel"),
+    customMaterial: normalizeCustomMaterial(sectionDefaults.custom_material ?? beamCustom, DEFAULT_CUSTOM_MATERIAL),
     beam: beam as unknown as BeamValues,
     torsion: torsionFromSchema(torsion),
     poles,
@@ -159,6 +246,7 @@ export function mergeState(defaults: StructuralState, partial: Record<string, un
   return {
     section: { ...defaults.section, ...(p.section ?? {}) },
     material: typeof p.material === "string" ? p.material : defaults.material,
+    customMaterial: normalizeCustomMaterial(p.customMaterial, defaults.customMaterial),
     beam: { ...defaults.beam, ...(p.beam ?? {}) },
     torsion: mergeTorsion(defaults.torsion, p.torsion),
     poles: normalizeModel(p.poles) ?? defaults.poles,
@@ -178,6 +266,8 @@ export function stateDiff(state: StructuralState, defaults: StructuralState): Re
   const beam = diff(state.beam as unknown as Record<string, unknown>, defaults.beam as unknown as Record<string, unknown>);
   if (Object.keys(sec).length) out.section = sec;
   if (state.material !== defaults.material) out.material = state.material;
+  // the custom values always travel with the "Custom" material, so a link never picks up the receiver's saved values
+  if (state.material === CUSTOM_MATERIAL) out.customMaterial = state.customMaterial;
   if (Object.keys(beam).length) out.beam = beam;
   const torsion = diff(state.torsion as unknown as Record<string, unknown>, defaults.torsion as unknown as Record<string, unknown>);
   // `loads` always travels with any torsion change: its absence marks an old { length, torque, position } link
@@ -191,16 +281,20 @@ export function stateDiff(state: StructuralState, defaults: StructuralState): Re
 /** Inputs from an old `#/tool/<id>?i=` link turned into the page's state shape. */
 export function fromToolInputs(toolId: string, values: Record<string, unknown>): Record<string, unknown> {
   if (toolId === SECTION_TOOL) {
-    const { material, ...section } = values;
-    return { ...(Object.keys(section).length ? { section } : {}), ...(material !== undefined ? { material } : {}) };
+    const { material, custom_material, ...section } = values;
+    return {
+      ...(Object.keys(section).length ? { section } : {}), ...(material !== undefined ? { material } : {}),
+      ...(custom_material !== undefined ? { customMaterial: custom_material } : {}),
+    };
   }
   if (toolId === POLE_TOOL) return Object.keys(values).length ? { poles: values } : {};
   if (toolId === SHEAR_TOOL) return Object.keys(values).length ? { shear: values } : {};
-  const { section, material, ...rest } = values;
+  const { section, material, custom_material, ...rest } = values;
   const key = toolId === TORSION_TOOL ? "torsion" : "beam";
   return {
     ...(section !== undefined ? { section } : {}),
     ...(material !== undefined ? { material } : {}),
+    ...(custom_material !== undefined ? { customMaterial: custom_material } : {}),
     ...(Object.keys(rest).length ? { [key]: rest } : {}),
   };
 }
@@ -220,7 +314,7 @@ export function drawnCellCount(g: ShearGeometry): number {
 }
 
 /** Client-side checks before calling structural.torsion (Python repeats them): returns an error message or null. */
-export function torsionError(t: TorsionValues, shear?: ShearGeometry): string | null {
+export function torsionError(t: TorsionValues, shear?: ShearGeometry, sectionShape?: string): string | null {
   if (!(t.length > 0)) return "Length must be positive";
   if (!(t.position >= 0) || t.position > t.length) return "Position must be within the length";
   if (t.left_support === "free" && t.right_support === "free") return "At least one end must be supported (fixed or fork)";
@@ -229,6 +323,9 @@ export function torsionError(t: TorsionValues, shear?: ShearGeometry): string | 
   if (t.section_source === "drawn" && shear) {
     const e = shearError(shear);
     if (e) return `Drawn section: ${e}`;
+  }
+  if (t.section_source === "library" && sectionShape === "custom") {
+    return 'A drawn polygon (tab 1) has no torsion solution: choose "Drawn section (tab 5)" as the section source.';
   }
   return null;
 }

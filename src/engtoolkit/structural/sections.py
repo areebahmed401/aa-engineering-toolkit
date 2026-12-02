@@ -745,6 +745,164 @@ class LBeam(CrossSection):
         return {"outer": [(0, 0), (L, 0), (L, t), (t, t), (t, L), (0, L)], "holes": []}
 
 
+#---------- USER-DRAWN POLYGON ---------------------------
+
+def _clean_ring(points) -> list[Point]:
+    """Floats, without consecutive duplicates or a repeated closing point."""
+    ring: list[Point] = []
+    for p in points:
+        q = (float(p[0]), float(p[1]))
+        if not ring or q != ring[-1]:
+            ring.append(q)
+    if len(ring) > 1 and ring[0] == ring[-1]:
+        ring.pop()
+    return ring
+
+
+def _ring_integrals(ring: list[Point]) -> tuple[float, float, float, float, float, float]:
+    """Signed ∫dA, ∫z dA, ∫y dA, ∫z² dA, ∫y² dA, ∫zy dA of a closed polygon (Green's theorem, CCW positive)."""
+    A = Sz = Sy = Izz = Iyy = Izy = 0.0
+    n = len(ring)
+    for i in range(n):
+        z0, y0 = ring[i]
+        z1, y1 = ring[(i + 1) % n]
+        c = z0 * y1 - z1 * y0
+        A += c
+        Sz += (z0 + z1) * c
+        Sy += (y0 + y1) * c
+        Izz += (z0 * z0 + z0 * z1 + z1 * z1) * c
+        Iyy += (y0 * y0 + y0 * y1 + y1 * y1) * c
+        Izy += (z0 * y1 + 2 * z0 * y0 + 2 * z1 * y1 + z1 * y0) * c
+    return A / 2, Sz / 6, Sy / 6, Izz / 12, Iyy / 12, Izy / 24
+
+
+def _orient(a: Point, b: Point, c: Point) -> float:
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+
+def _segments_cross(p1: Point, p2: Point, q1: Point, q2: Point, tol: float) -> bool:
+    """True if the segments touch or cross (collinear overlaps included)."""
+    d1, d2 = _orient(q1, q2, p1), _orient(q1, q2, p2)
+    d3, d4 = _orient(p1, p2, q1), _orient(p1, p2, q2)
+    if ((d1 > tol and d2 < -tol) or (d1 < -tol and d2 > tol)) and \
+            ((d3 > tol and d4 < -tol) or (d3 < -tol and d4 > tol)):
+        return True
+
+    def on_seg(a, b, p, d):
+        return abs(d) <= tol and min(a[0], b[0]) - 1e-12 <= p[0] <= max(a[0], b[0]) + 1e-12 \
+            and min(a[1], b[1]) - 1e-12 <= p[1] <= max(a[1], b[1]) + 1e-12
+
+    return on_seg(q1, q2, p1, d1) or on_seg(q1, q2, p2, d2) or on_seg(p1, p2, q1, d3) or on_seg(p1, p2, q2, d4)
+
+
+def _edges(ring: list[Point]) -> list[tuple[Point, Point]]:
+    return [(ring[i], ring[(i + 1) % len(ring)]) for i in range(len(ring))]
+
+
+def _self_intersects(ring: list[Point], tol: float) -> bool:
+    edges, n = _edges(ring), len(ring)
+    for i in range(n):
+        for j in range(i + 2, n):
+            if i == 0 and j == n - 1:  # adjacent through the closing vertex
+                continue
+            if _segments_cross(*edges[i], *edges[j], tol):
+                return True
+    return False
+
+
+def _rings_cross(a: list[Point], b: list[Point], tol: float) -> bool:
+    return any(_segments_cross(*ea, *eb, tol) for ea in _edges(a) for eb in _edges(b))
+
+
+def _point_in_ring(p: Point, ring: list[Point]) -> bool:
+    """Ray casting (points on the boundary may go either way; edge crossings are checked separately)."""
+    z, y = p
+    inside = False
+    n = len(ring)
+    for i in range(n):
+        z0, y0 = ring[i]
+        z1, y1 = ring[(i + 1) % n]
+        if (y0 > y) != (y1 > y) and z < z0 + (y - y0) * (z1 - z0) / (y1 - y0):
+            inside = not inside
+    return inside
+
+
+class PolygonSection(CrossSection):
+    """
+    Solid polygon drawn by the user, with optional polygonal holes. Points are (z horizontal, y vertical up)
+    in metres, any winding order. Area, centroid and second moments are exact (Green's theorem); torsion
+    and shear-centre properties are not computed (NaN).
+    """
+
+    designation = "Drawn polygon"
+
+    def __init__(self, outer: list[Point], holes: list[list[Point]] | None = None):
+        outer = _clean_ring(outer)
+        holes = [_clean_ring(h) for h in (holes or [])]
+        if len(outer) < 3:
+            raise ValueError("The outline needs at least 3 points")
+        zs, ys = [p[0] for p in outer], [p[1] for p in outer]
+        self._z0, self._y0 = min(zs), min(ys)
+        self._w, self._h = max(zs) - self._z0, max(ys) - self._y0
+        size = max(self._w, self._h)
+        if size <= 0:
+            raise ValueError("The outline has zero area")
+        # Work in the bounding-box frame (bottom-left at 0, 0)
+        shift = lambda ring: [(z - self._z0, y - self._y0) for z, y in ring]  # noqa: E731
+        outer, holes = shift(outer), [shift(h) for h in holes]
+        tol = 1e-12 * size**2  # orientation tolerance (area units)
+        if abs(_ring_integrals(outer)[0]) <= 1e-9 * size**2:
+            raise ValueError("The outline has zero area")
+        if _self_intersects(outer, tol):
+            raise ValueError("The outline crosses itself; draw the points in order around the shape")
+        for k, h in enumerate(holes, 1):
+            if len(h) < 3:
+                raise ValueError(f"Hole {k} needs at least 3 points")
+            if abs(_ring_integrals(h)[0]) <= 1e-9 * size**2:
+                raise ValueError(f"Hole {k} has zero area")
+            if _self_intersects(h, tol):
+                raise ValueError(f"Hole {k} crosses itself; draw its points in order around the hole")
+            if not all(_point_in_ring(p, outer) for p in h) or _rings_cross(h, outer, tol):
+                raise ValueError(f"Hole {k} must lie strictly inside the outline")
+            for m, other in enumerate(holes[:k - 1], 1):
+                if any(_point_in_ring(p, other) for p in h) or any(_point_in_ring(p, h) for p in other) \
+                        or _rings_cross(h, other, tol):
+                    raise ValueError(f"Holes {m} and {k} overlap")
+        self.outer, self.holes = outer, holes
+
+        # Sum the rings: outer counts positive, holes negative, whatever their winding
+        tot = [0.0] * 6
+        for ring, sign in [(outer, 1.0)] + [(h, -1.0) for h in holes]:
+            vals = _ring_integrals(ring)
+            s = sign * (1.0 if vals[0] > 0 else -1.0)
+            tot = [t + s * v for t, v in zip(tot, vals)]
+        A, Sz, Sy, Izz0, Iyy0, Izy0 = tot
+        if A <= 1e-9 * size**2:
+            raise ValueError("The holes leave no material (net area must be positive)")
+        self._A = A
+        self._zc, self._yc = Sz / A, Sy / A
+        self._Iyy = Iyy0 - A * self._yc**2
+        self._Izz = Izz0 - A * self._zc**2
+        self._Iyz = Izy0 - A * self._zc * self._yc
+
+    width = property(lambda self: self._w)
+    height = property(lambda self: self._h)
+    area = property(lambda self: self._A)
+    Iyy = property(lambda self: self._Iyy)
+    Izz = property(lambda self: self._Izz)
+    Iyz = property(lambda self: self._Iyz)
+    CoG_y = property(lambda self: self._yc)
+    CoG_z = property(lambda self: self._zc)
+    CoS_y = property(lambda self: math.nan)
+    CoS_z = property(lambda self: math.nan)
+    J_torsion = property(lambda self: math.nan)
+    W_torsion = property(lambda self: math.nan)
+    C_torsion = property(lambda self: math.nan)
+
+    def outline(self):
+        return {"outer": list(self.outer), "holes": [list(h) for h in self.holes]}
+
+
 # =========================================================
 # BEAM OBJECT
 # =========================================================

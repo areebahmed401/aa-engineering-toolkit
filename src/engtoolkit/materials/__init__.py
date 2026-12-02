@@ -13,4 +13,4 @@ from .fluids import (
     AIR, WATER, Fluid, FluidState, TabulatedAir, fluid, list_fluids, list_incompressibles, needs_fluid_library,
 )
 from .library import add_material, families, get_material, list_materials, load_materials
-from .model import PROPERTY_GROUPS, Material, TemperatureCurve
+from .model import PROPERTY_GROUPS, Material, TemperatureCurve, custom_material

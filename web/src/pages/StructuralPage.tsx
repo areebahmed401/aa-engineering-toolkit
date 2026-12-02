@@ -9,6 +9,7 @@ import { ChartView } from "../components/ChartView";
 import { FbdDiagram } from "../components/FbdDiagram";
 import { NumberInput, type Conversion } from "../components/NumberInput";
 import { PolePlanEditor } from "../components/PolePlanEditor";
+import { PolygonEditor } from "../components/PolygonEditor";
 import { PolePlanPanel } from "../components/PolePlanPanel";
 import { SectionDrawing } from "../components/SectionDrawing";
 import { StressSection } from "../components/StressSection";
@@ -22,9 +23,9 @@ import { download, markdownReport } from "../lib/report";
 import { hasMembers, parsePoleResult, poleReportExtra } from "../lib/polplan";
 import { defaultValues, fieldsFromSchema } from "../lib/schema";
 import {
-  BEAM_TOOL, beamInputs, defaultState, determinacy, fromToolInputs, LOAD_UNITS, loadErrors, mergeState, SECTION_TOOL,
-  POLE_TOOL, polesInputs, sectionInputs, shapeMeta, shearError, shearInputs, SHEAR_TOOL, stateDiff, stressAt, SUPPORTS, TORSION_TOOL, torsionError, torsionInputs, type BeamValues, type FbdFormat, type Load, type LoadKind,
-  type Reactions, type StructuralState, type SupportKind,
+  BEAM_TOOL, beamInputs, CUSTOM_MATERIAL, customLoops, customSectionError, defaultState, determinacy, fromToolInputs, LOAD_UNITS, loadCustomMaterial, loadErrors, mergeState,
+  SECTION_TOOL, POLE_TOOL, polesInputs, saveCustomMaterial, sectionInputs, shapeMeta, shearError, shearInputs, SHEAR_TOOL, stateDiff, stressAt, SUPPORTS, TORSION_TOOL, torsionError,
+  torsionInputs, type BeamValues, type CustomMaterial, type FbdFormat, type Load, type LoadKind, type Reactions, type StructuralState, type SupportKind,
 } from "../lib/structural";
 import type { ResultField, RunError, RunResponse } from "../lib/types";
 import { decodeInputs, encodeInputs } from "../lib/urlState";
@@ -40,6 +41,15 @@ const TAB_LABEL: Record<Tab, string> = { section: "1 · Section", beam: "2 · Be
 export const STRUCTURAL_PAGE_TOOLS = new Set(Object.keys(TAB_OF));
 
 const fmtWith = (c: Conversion) => (v: number) => `${formatNumber(c.fromSI(v))} ${c.unit}`;
+
+/** Young's modulus in GPa (Msi). */
+const modulusConv = (system: UnitSystem): Conversion => {
+  const f = system === "SI" ? 1e9 : 6.894757293168e9;
+  return { unit: system === "SI" ? "GPa" : "Msi", toSI: (v) => v * f, fromSI: (v) => v / f };
+};
+/** Grid snap steps of the polygon editor: 1, 2, 5, 10, 20 mm (0.05, 0.1, 0.25, 0.5, 1 in). */
+const SNAP_SI = [0.001, 0.002, 0.005, 0.01, 0.02];
+const SNAP_IMPERIAL = [0.00127, 0.00254, 0.00635, 0.0127, 0.0254];
 
 /** Old `#/tool/structural.*` links open this page with their inputs carried over. */
 export function StructuralRedirect({ toolId, encoded }: { toolId: string; encoded: string | null }) {
@@ -96,7 +106,11 @@ export function StructuralPage() {
   useEffect(() => {
     if (!defaults || urlI === written.current) return;
     written.current = urlI;
-    setState(mergeState(defaults, decodeInputs(urlI)));
+    const decoded = decodeInputs(urlI);
+    const next = mergeState(defaults, decoded);
+    // a link without custom-material values starts from the last custom material this browser used
+    const saved = loadCustomMaterial();
+    setState(saved && !("customMaterial" in decoded) ? { ...next, customMaterial: saved } : next);
   }, [defaults, urlI]);
 
   const encoded = state && defaults ? encodeInputs(stateDiff(state, defaults), {}) : "";
@@ -129,12 +143,12 @@ export function StructuralPage() {
     if (!state) return true;
     if (tab === "beam") {
       return determinacy(state.beam.left_support, state.beam.right_support).status === "mechanism"
-        || Object.keys(loadErrors(state.beam)).length > 0 || !(state.beam.length > 0);
+        || Object.keys(loadErrors(state.beam)).length > 0 || !(state.beam.length > 0) || customSectionError(state.section) !== null;
     }
-    if (tab === "torsion") return torsionError(state.torsion, state.shear) !== null;
+    if (tab === "torsion") return torsionError(state.torsion, state.shear, state.section.shape) !== null;
     if (tab === "poles") return !hasMembers(state.poles);
     if (tab === "shear") return shearError(state.shear) !== null;
-    return false;
+    return customSectionError(state.section) !== null;
   }, [state, tab]);
 
   const calculate = useCallback(async (t: Tab, s: StructuralState) => {
@@ -285,6 +299,7 @@ const SHAPE_ICONS: Record<string, string> = {
   t_beam: "M4 4h16v3.5h-6.25V20h-3.5V7.5H4z",
   z_beam: "M5 3h8.5v15H19v3h-8.5V6H5z",
   l_beam: "M6 3h3.5v14.5H19V21H6z",
+  custom: "M4 17l3-11 8-3 5 9-4 8z M10 11l5-2 1 4-4 2z",
   profile: "M5 3h14v2.5h-5.75v13H19V21H5v-2.5h5.75v-13H5z",
 };
 
@@ -298,10 +313,21 @@ function SectionTab({ state, update, meta, profiles, metals, response, units }: 
   const setDim = (name: string, v: unknown) => update((s) => ({ section: { ...s.section, [name]: v } }));
   const errors: Record<string, string> = {};
   if (response && !response.ok) for (const f of response.error.fields ?? []) errors[f.loc[f.loc.length - 1]] = f.msg;
-  const chart = response?.ok ? response.charts.find((c) => c.id === "section") : undefined;
+  const customErr = customSectionError(state.section);
+  const shown = customErr ? null : response; // a polygon with a loop of < 3 points is not sent: its warning is in the editor
+  const chart = shown?.ok ? shown.charts.find((c) => c.id === "section") : undefined;
+  const custom = state.material === CUSTOM_MATERIAL;
+  const setCustom = (p: Partial<CustomMaterial>) => {
+    const m = { ...state.customMaterial, ...p };
+    saveCustomMaterial(m);
+    update({ customMaterial: m });
+  };
+  const cm = state.customMaterial;
+  const density = unitConv("kg/m^3", units);
 
   return (
     <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+      <div className="space-y-6">
       <Card title="Shape and dimensions">
         <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 xl:grid-cols-4" role="radiogroup" aria-label="Section shape">
           {meta.shapes.map((s) => (
@@ -326,19 +352,39 @@ function SectionTab({ state, update, meta, profiles, metals, response, units }: 
             ),
           )}
           <Select label="Material" value={state.material} testId="field-material"
-            options={metals.map((m) => ({ value: m, label: m }))} onChange={(v) => update({ material: v })} />
+            options={[...metals.map((m) => ({ value: m, label: m })), { value: CUSTOM_MATERIAL, label: "Custom…" }]} onChange={(v) => update({ material: v })} />
+          {custom && (
+            <>
+              <NumberInput label="Young's modulus E" value={cm.E} conv={modulusConv(units)} positive testId="field-custom-E" onChange={(v) => setCustom({ E: v ?? 0 })} />
+              <NumberInput label="Poisson's ratio ν" value={cm.nu} conv={{ unit: "", toSI: (v) => v, fromSI: (v) => v }} positive testId="field-custom-nu" onChange={(v) => setCustom({ nu: v ?? 0 })} />
+              <NumberInput label="Density ρ" value={cm.rho} conv={density} positive testId="field-custom-rho" onChange={(v) => setCustom({ rho: v ?? 0 })} />
+              <NumberInput label="Yield strength fy" value={cm.yield_strength} conv={stressConv(units)} positive testId="field-custom-yield" onChange={(v) => setCustom({ yield_strength: v ?? 0 })} />
+            </>
+          )}
         </div>
-        <p className="mt-4 text-xs text-muted">Only the dimensions this shape uses are shown. Bending about the horizontal axis is the strong axis (Iyy).</p>
+        <p className="mt-4 text-xs text-muted">
+          {shape === "custom" ? "Draw the outline (and holes) below; coordinates are measured from your own origin, z to the right and y up."
+            : "Only the dimensions this shape uses are shown. Bending about the horizontal axis is the strong axis (Iyy)."}
+        </p>
       </Card>
 
-      <Card title={response?.ok ? `Section · ${String(fieldMap(response.result.fields).designation?.value ?? "")}` : "Section"}>
-        {!response && <p className="text-sm text-muted">The section appears here once Python is ready.</p>}
-        {response && !response.ok && <ErrorBox message={response.error.message} />}
-        {response?.ok && (
+      {shape === "custom" && (
+        <Card title="Draw the section">
+          <PolygonEditor value={customLoops(state.section)} lengthConv={small} snapChoices={units === "SI" ? SNAP_SI : SNAP_IMPERIAL}
+            onChange={(v) => update((st) => ({ section: { ...st.section, points: v.points, holes: v.holes } }))} />
+        </Card>
+      )}
+      </div>
+
+      <Card title={shown?.ok ? `Section · ${String(fieldMap(shown.result.fields).designation?.value ?? "")}` : "Section"}>
+        {customErr && <p className="text-sm text-muted" data-testid="poly-incomplete">{customErr} Finish drawing to see the section properties.</p>}
+        {!shown && !customErr && <p className="text-sm text-muted">The section appears here once Python is ready.</p>}
+        {shown && !shown.ok && <ErrorBox message={shown.error.message} />}
+        {shown?.ok && (
           <div className="grid grid-cols-1 items-start gap-5 2xl:grid-cols-2" data-testid="results">
             {chart && <SectionDrawing chart={chart} length={fmtWith(small)}
               dims={fields.filter(([n]) => n !== "profile").map(([n, l]) => ({ label: l.split(" ").pop()!, value: fmtWith(small)(state.section[n] as number) }))} />}
-            <PropertyTable fields={response.result.fields} units={units} />
+            <PropertyTable fields={shown.result.fields} units={units} />
           </div>
         )}
       </Card>
@@ -353,13 +399,15 @@ function PropertyTable({ fields, units }: { fields: ResultField[]; units: UnitSy
   return (
     <table className="w-full text-sm" data-testid="property-table">
       <tbody>
-        {fields.filter((f) => f.summary && typeof f.value === "number" && !HIDDEN.has(f.name)).map((f) => {
+        {/* null = NaN from Python (e.g. torsion constants of a drawn polygon): shown as n/a */}
+        {fields.filter((f) => f.summary && (typeof f.value === "number" || f.value === null) && !HIDDEN.has(f.name)).map((f) => {
           const conv = f.unit === "m" ? small : unitConv(f.unit, units);
+          const na = typeof f.value !== "number";
           return (
             <tr key={f.name} className="border-b border-border last:border-0" data-testid={`result-${f.name}`}>
               <td className="py-1.5 pr-3 text-muted">{f.label}</td>
-              <td className="py-1.5 text-right font-mono font-semibold">{formatNumber(conv.fromSI(f.value as number))}</td>
-              <td className="py-1.5 pl-2 text-xs text-muted">{f.unit ? conv.unit : ""}</td>
+              <td className="py-1.5 text-right font-mono font-semibold">{na ? "n/a" : formatNumber(conv.fromSI(f.value as number))}</td>
+              <td className="py-1.5 pl-2 text-xs text-muted">{f.unit && !na ? conv.unit : ""}</td>
             </tr>
           );
         })}
@@ -396,7 +444,8 @@ function BeamTab({ state, update, response, units, onEditSection }: {
   const reactions: Reactions | null = r && det.status !== "mechanism"
     ? { Ay: r.Ay?.value as number | null, MA: r.MA?.value as number | null, By: r.By?.value as number | null, MB: r.MB?.value as number | null }
     : null;
-  const sectionName = state.section.shape === "profile" ? String(state.section.profile) : state.section.shape.replace(/_/g, " ");
+  const sectionName = state.section.shape === "profile" ? String(state.section.profile) : state.section.shape === "custom" ? "drawn polygon" : state.section.shape.replace(/_/g, " ");
+  const customErr = customSectionError(state.section);
 
   return (
     <div className="space-y-6">
@@ -485,7 +534,8 @@ function BeamTab({ state, update, response, units, onEditSection }: {
         </Card>
       </div>
 
-      <BeamResults response={det.status === "mechanism" ? null : response} units={units} />
+      {customErr && <p className="text-sm text-fail" data-testid="beam-section-error">{customErr} Edit the section in tab 1.</p>}
+      <BeamResults response={det.status === "mechanism" || customErr ? null : response} units={units} />
     </div>
   );
 }
