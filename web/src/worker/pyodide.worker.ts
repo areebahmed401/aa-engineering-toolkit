@@ -23,7 +23,7 @@ const LAZY_PACKAGES: Record<string, string> = {
 
 async function boot(baseUrl: string, report: Progress): Promise<string> {
   report({ stage: "loading-python", message: "Downloading Python (Pyodide)…", percent: 5 });
-  const manifest: Manifest = await (await fetch(`${baseUrl}py/manifest.json`)).json();
+  const manifest: Manifest = await (await fetch(`${baseUrl}py/manifest.json`, { cache: "no-cache" })).json();
   const url = `https://cdn.jsdelivr.net/pyodide/v${manifest.pyodide}/full/pyodide.mjs`;
   const mod = await import(/* @vite-ignore */ url);
   py = (await mod.loadPyodide()) as Pyodide;

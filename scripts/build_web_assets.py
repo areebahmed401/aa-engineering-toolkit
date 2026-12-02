@@ -7,7 +7,9 @@ The web app reads manifest.json to know which wheel to install and which Pyodide
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -23,9 +25,17 @@ def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     for old in OUT.glob("*.whl"):
         old.unlink()
+    for old in OUT.glob("whl-*"):
+        shutil.rmtree(old)
     subprocess.run([sys.executable, "-m", "build", "--wheel", "--outdir", str(OUT)], cwd=ROOT, check=True,
                    stdout=subprocess.DEVNULL)
-    wheel = next(OUT.glob("*.whl")).name
+    built = next(OUT.glob("*.whl"))
+    # The wheel's file name only changes with the package version, so browsers would keep a cached old
+    # wheel next to new JS. A folder named after the content hash gives every build its own URL.
+    folder = OUT / f"whl-{hashlib.sha256(built.read_bytes()).hexdigest()[:12]}"
+    folder.mkdir()
+    built.rename(folder / built.name)
+    wheel = f"{folder.name}/{built.name}"
 
     from engtoolkit import __version__
     from engtoolkit.webapi import choices_json, schema_json
