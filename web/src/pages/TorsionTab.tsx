@@ -59,11 +59,11 @@ export function TorsionTab({ state, update, response, units, onEditSection, onEd
   const perLength = torquePerLengthConv(units);
   const force = forceNConv(units);
   const small = smallLength(units);
-  const err = torsionError(t, state.shear);
+  const err = torsionError(t, state.shear, state.section.shape);
   const loadErr = torqueLoadErrors(t);
   const drawn = t.section_source === "drawn";
   const cells = drawnCellCount(state.shear);
-  const sectionName = state.section.shape === "profile" ? String(state.section.profile) : state.section.shape.replace(/_/g, " ");
+  const sectionName = state.section.shape === "profile" ? String(state.section.profile) : state.section.shape === "custom" ? "drawn polygon" : state.section.shape.replace(/_/g, " ");
   const extraT = t.Q2 * t.e3 - t.Q3 * t.e2;
   const [offOpen, setOffOpen] = useState(t.Q2 !== 0 || t.Q3 !== 0 || t.e2 !== 0 || t.e3 !== 0);
 

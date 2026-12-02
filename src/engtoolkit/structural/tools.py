@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from engtoolkit.core.registry import Input, register_tool
 from engtoolkit.core.results import Result, rfield
-from engtoolkit.materials import get_material
+from engtoolkit.materials import Material, custom_material, get_material
 
 from . import charts as _charts
 from .analysis import BeamAnalysisResult, analyze_beam
@@ -18,14 +18,14 @@ from .kinematics import PolePlanInputs
 from .loads import DistributedLoad, MomentLoad, PointLoad, support
 from .polplan import PolePlanResult, analyze_pole_plan
 from .sections import (
-    Beam, CBeam, Circle, CrossSection, Ellipse, HollowCircle, IBeam, LBeam, Rectangle, RectangularTube,
-    SectionProperties, TBeam, ZBeam,
+    Beam, CBeam, Circle, CrossSection, Ellipse, HollowCircle, IBeam, LBeam, PolygonSection, Rectangle,
+    RectangularTube, SectionProperties, TBeam, ZBeam,
 )
 from .thin_walled import ShearFlowResult, sectorial, shear_flow
 from .torsion import solve_torsion
 
 ShapeName = Literal["rectangle", "square_tube", "rectangular_tube", "circle", "ellipse", "hollow_circle",
-                    "i_beam", "c_beam", "t_beam", "z_beam", "l_beam", "profile"]
+                    "i_beam", "c_beam", "t_beam", "z_beam", "l_beam", "profile", "custom"]
 
 
 # Which SectionInputs dimensions each shape uses, with the label the dimension has for that shape.
@@ -48,12 +48,24 @@ SHAPE_FIELDS: dict[str, dict[str, str]] = {
                "height": "Clear web height hw", "web_thickness": "Web thickness tw"},
     "l_beam": {"width": "Leg length b", "thickness": "Leg thickness t"},
     "profile": {"profile": "Catalog profile"},
+    "custom": {},  # the web app shows a polygon editor (points, holes) instead of number fields
 }
 SHAPE_LABELS: dict[str, str] = {
     "rectangle": "Rectangle", "square_tube": "Square tube", "rectangular_tube": "Rectangular tube",
     "circle": "Circle", "ellipse": "Ellipse", "hollow_circle": "Hollow circle", "i_beam": "I-beam", "c_beam": "Channel (C)",
     "t_beam": "T-section", "z_beam": "Z-section", "l_beam": "Equal angle (L)", "profile": "Catalog IPE",
+    "custom": "Drawn polygon",
 }
+
+
+class PointInput(BaseModel):
+    z: float = Input(0.0, "m", "Horizontal position z")
+    y: float = Input(0.0, "m", "Vertical position y (up)")
+
+
+def _angle_points() -> list[PointInput]:  # 100 x 100 x 10 mm equal angle
+    pts = [(0, 0), (0.1, 0), (0.1, 0.01), (0.01, 0.01), (0.01, 0.1), (0, 0.1)]
+    return [PointInput(z=z, y=y) for z, y in pts]
 
 
 class SectionInputs(BaseModel):
@@ -68,6 +80,10 @@ class SectionInputs(BaseModel):
     web_thickness: float = Input(0.006, "m", "Web thickness", gt=0)
     radius: float = Input(0.05, "m", "Outer radius (circles)", gt=0)
     inner_radius: float = Input(0.04, "m", "Inner radius (hollow circle)", gt=0)
+    points: list[PointInput] = Field(default=_angle_points(), description="Outline points (shape = custom)")
+    # Plain (copied) defaults rather than default_factory so the JSON schema carries them: the web form
+    # otherwise fills a list without a default with one blank item.
+    holes: list[list[PointInput]] = Field(default=[], description="Hole outlines (shape = custom)")
 
 
 def build_section(s: SectionInputs) -> CrossSection:
@@ -87,14 +103,33 @@ def build_section(s: SectionInputs) -> CrossSection:
         return LBeam(s.width, s.thickness)
     if s.shape == "profile":
         return IBeam.from_profile(s.profile)
+    if s.shape == "custom":
+        return PolygonSection([(p.z, p.y) for p in s.points], [[(p.z, p.y) for p in h] for h in s.holes])
     cls = {"i_beam": IBeam, "c_beam": CBeam, "t_beam": TBeam, "z_beam": ZBeam}[s.shape]
     return cls(s.width, s.thickness, s.height, s.web_thickness)
+
+
+# ---------------- custom material ----------------
+
+class CustomMaterialInput(BaseModel):
+    E: float = Input(210e9, "Pa", "Young's modulus E", gt=0)
+    nu: float = Input(0.3, "", "Poisson's ratio ν", ge=0, lt=0.5)
+    rho: float = Input(7850.0, "kg/m^3", "Density ρ", gt=0)
+    yield_strength: float = Input(235e6, "Pa", "Yield strength", gt=0)
+
+
+def resolve_material(name: str, custom: CustomMaterialInput) -> Material:
+    """The user-defined material when ``name`` is "Custom", else the library material."""
+    if name == "Custom":
+        return custom_material(custom.E, custom.nu, custom.rho, custom.yield_strength)
+    return get_material(name)
 
 
 # ---------------- section properties ----------------
 
 class SectionPropertiesInputs(SectionInputs):
     material: str = Input("Steel", "", "Material (for mass)", json_schema_extra={"choices": "materials:metal"})
+    custom_material: CustomMaterialInput = Field(default_factory=CustomMaterialInput)
 
 
 @register_tool("structural.section_properties", "Section properties", SectionPropertiesInputs,
@@ -103,7 +138,7 @@ class SectionPropertiesInputs(SectionInputs):
                tags=("section", "beam", "properties"), custom_page=True,
                charts=lambda inp, res: _charts.section_charts(build_section(inp)))
 def section_properties_tool(inp: SectionPropertiesInputs) -> SectionProperties:
-    return build_section(inp).properties(rho=get_material(inp.material).rho)
+    return build_section(inp).properties(rho=resolve_material(inp.material, inp.custom_material).rho)
 
 
 # ---------------- beam analysis ----------------
@@ -118,6 +153,7 @@ class LoadInput(BaseModel):
 class BeamAnalysisInputs(BaseModel):
     section: SectionInputs = Field(default_factory=SectionInputs)
     material: str = Input("Steel", "", "Material", json_schema_extra={"choices": "materials:metal"})
+    custom_material: CustomMaterialInput = Field(default_factory=CustomMaterialInput)
     length: float = Input(2.0, "m", "Span", gt=0)
     left_support: Literal["fixed", "pinned", "roller", "free"] = Input("fixed", "", "Left support")
     right_support: Literal["fixed", "pinned", "roller", "free"] = Input("free", "", "Right support")
@@ -127,7 +163,7 @@ class BeamAnalysisInputs(BaseModel):
 
 
 def build_beam(inp: BeamAnalysisInputs) -> Beam:
-    b = Beam(inp.material, inp.length, build_section(inp.section))
+    b = Beam(resolve_material(inp.material, inp.custom_material), inp.length, build_section(inp.section))
     b.set_end_conditions(support(inp.left_support), support(inp.right_support))
     for load in inp.loads:
         if load.x > inp.length or (load.x_end is not None and load.x_end > inp.length):
@@ -223,6 +259,7 @@ class TorsionResult(Result):
 class TorsionInputs(BaseModel):
     section: SectionInputs = Field(default_factory=SectionInputs)
     material: str = Input("Steel", "", "Material", json_schema_extra={"choices": "materials:metal"})
+    custom_material: CustomMaterialInput = Field(default_factory=CustomMaterialInput)
     length: float = Input(1.0, "m", "Member length", gt=0)
     torque: float = Input(200.0, "N·m", "Torque at x = L (used when no point torques are listed)")
     position: float = Input(1.0, "m", "Position of interest from the left end", ge=0)
@@ -296,7 +333,10 @@ def torsion_tool(inp: TorsionInputs) -> TorsionResult:
     L = inp.length
     if inp.position > L:
         raise ValueError(f"Position must be between 0 and {L} m")
-    mat = get_material(inp.material)
+    if inp.section_source == "library" and inp.section.shape == "custom":
+        raise ValueError("A drawn polygon has no torsion constant J; draw a thin-walled section "
+                         "(section source: drawn) for torsion")
+    mat = resolve_material(inp.material, inp.custom_material)
     G, E = mat.G, mat.E
     sec = torsion_section(inp, G)
     J_T, W_T, C_T, om = sec["J_T"], sec["W_T"], sec["C_T"], sec["omega_max"]

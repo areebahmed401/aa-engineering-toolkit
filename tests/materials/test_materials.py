@@ -130,3 +130,12 @@ def test_profiles():
     p = get_profile("ipe200")
     assert p.h == 0.2 and p.web_height == pytest.approx(0.2 - 2 * 0.0085)
     assert "IPE 300" in list_profiles("IPE")
+
+
+def test_custom_material():
+    from engtoolkit.materials import custom_material
+    m = custom_material(70e9, 0.25, 2700, 200e6)
+    assert m.G == pytest.approx(70e9 / 2.5)
+    assert (m.E, m.nu, m.rho, m.yield_strength, m.ultimate_strength) == (70e9, 0.25, 2700, 200e6, None)
+    with pytest.raises(ValueError):
+        custom_material(70e9, 0.5, 2700, 200e6)

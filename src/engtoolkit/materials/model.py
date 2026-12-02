@@ -136,3 +136,14 @@ class Material:
 
     def __repr__(self) -> str:
         return f"Material({self.name!r}, family={self.family!r})"
+
+
+def custom_material(E: float, nu: float, rho: float, yield_strength: float, name: str = "Custom") -> Material:
+    """Isotropic material from user-given values (SI); G = E / (2 (1 + ν)), no ultimate strength."""
+    if E <= 0 or rho <= 0 or yield_strength <= 0:
+        raise ValueError("E, density and yield strength must be positive")
+    if not 0 <= nu < 0.5:
+        raise ValueError("Poisson's ratio must be in [0, 0.5)")
+    return Material(name=name, family="custom", source="user",
+                    properties={"E": float(E), "nu": float(nu), "G": E / (2 * (1 + nu)), "rho": float(rho),
+                                "yield_strength": float(yield_strength)})
