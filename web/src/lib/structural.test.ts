@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
-  addNode, addWall, alphaHint, CUSTOM_MATERIAL, customLoops, customSectionError, DEFAULT_CUSTOM_MATERIAL, DEFAULT_CUSTOM_POINTS, loopError, loopsOf, setLoop, alongWall, awayFrom, BEAM_TOOL, beamInputs, cleanNoise, clipLine, componentCount, declutter, defaultState, deleteNode, deleteWall, determinacy, drawnCellCount,
+  addCustomMaterial, addNode, addWall, alphaHint, customNameError, customSectionError, DEFAULT_CUSTOM_MATERIAL, deleteCustomMaterial, hasRemovedShape, isComposite, loadCustomMaterials,
+  parseStressParts, partStresses, renameCustomMaterial, saveCustomMaterials, sectionLabel, sectionMaterials, usedCustomNames, type CustomMaterial, type StressPart, alongWall, awayFrom, BEAM_TOOL, beamInputs, cleanNoise, clipLine, componentCount, declutter, defaultState, deleteNode, deleteWall, determinacy, drawnCellCount,
   fbdLayout, fitSection, flowDirection, flowLabelCandidates, flowPoint, flowRegions, flowScale, fromToolInputs, hasWall, hatchLines, leftNormal,
   loadErrors, makeView, maxAbs, mergeState, momentArc, moveNode, neutralAxis, nextFreeWall, nodeNear, outerNormal, parseShearResult, parseTorsionResult, SECTION_TOOL, sectionInputs,
   seriesValues, shapeMeta, SHEAR_PRESETS, SHEAR_TOOL, shearError, shearInputs, shearPreset, snapPoint, snapTo, stateDiff, stressAt,
@@ -48,7 +49,7 @@ describe("state", () => {
   const defaults = defaultState(sectionDefaults, beamDefaults);
 
   it("builds tool inputs from the shared state", () => {
-    expect(sectionInputs(defaults)).toEqual({ shape: "i_beam", width: 0.1, material: "Steel" });
+    expect(sectionInputs(defaults)).toEqual({ shape: "i_beam", width: 0.1, material: "Steel", custom_materials: [DEFAULT_CUSTOM_MATERIAL] });
     expect(beamInputs(defaults)).toMatchObject({ section: { shape: "i_beam" }, material: "Steel", length: 4, left_support: "fixed" });
   });
 
@@ -96,7 +97,7 @@ describe("state", () => {
     });
     expect(mergeState(defaults, diff)).toEqual(changed);
     expect(torsionInputs(changed)).toEqual({
-      section: defaults.section, material: "Aluminium 6061-T6", length: 2, position: 1.5, mode: "free", section_source: "library",
+      section: defaults.section, material: "Aluminium 6061-T6", custom_materials: [DEFAULT_CUSTOM_MATERIAL], length: 2, position: 1.5, mode: "free", section_source: "library",
       left_support: "fork", right_support: "fork", loads: [{ x: 1, T: 200 }], m_t: 0, torque: 0, Q2: 0, Q3: 0, e2: 0, e3: 0.01,
     });
   });
@@ -536,75 +537,162 @@ describe("shear flow: plot geometry", () => {
   });
 });
 
-describe("drawn polygon section and custom material", () => {
+describe("named custom materials", () => {
   const defaults = defaultState({ shape: "i_beam", material: "Steel" }, { section: { shape: "i_beam" }, material: "Steel", ...beam() });
-  const custom = { ...defaults, section: { ...defaults.section, shape: "custom" } };
-  const square = [{ z: 0, y: 0 }, { z: 0.1, y: 0 }, { z: 0.1, y: 0.1 }, { z: 0, y: 0.1 }];
+  const alu: CustomMaterial = { name: "Alu", E: 70e9, nu: 0.33, rho: 2700, yield_strength: 250e6, f_t: null, f_c: 150e6 };
+  const channel = shearPreset("channel");
+  const walled = (walls = channel.walls) => ({ ...defaults, section: { ...defaults.section, shape: "thin_walled", nodes: channel.nodes, walls } });
 
-  it("falls back to the default angle and sends outline and holes for the custom shape only", () => {
-    expect(customLoops(custom.section)).toEqual({ points: DEFAULT_CUSTOM_POINTS, holes: [] });
-    expect(sectionInputs(custom)).toMatchObject({ shape: "custom", points: DEFAULT_CUSTOM_POINTS, holes: [], material: "Steel" });
-    expect(sectionInputs(defaults)).not.toHaveProperty("points");
-    expect(beamInputs(custom).section).toMatchObject({ shape: "custom", points: DEFAULT_CUSTOM_POINTS, holes: [] });
-    const drawn = { ...custom, section: { ...custom.section, points: square, holes: [[{ z: 0.03, y: 0.03 }, { z: 0.06, y: 0.03 }, { z: 0.06, y: 0.06 }]] } };
-    expect(customLoops(drawn.section)).toEqual({ points: square, holes: [[{ z: 0.03, y: 0.03 }, { z: 0.06, y: 0.03 }, { z: 0.06, y: 0.06 }]] });
-  });
-
-  it("round-trips drawn points through the URL diff", () => {
-    const drawn = { ...custom, section: { ...custom.section, points: square, holes: [] } };
-    const diff = stateDiff(drawn, defaults);
-    expect(diff).toEqual({ section: { shape: "custom", points: square, holes: [] } });
-    expect(mergeState(defaults, diff)).toEqual(drawn);
-  });
-
-  it("names the loop that has fewer than 3 points", () => {
-    expect(customSectionError(defaults.section)).toBeNull();
-    expect(customSectionError(custom.section)).toBeNull();
-    expect(customSectionError({ ...custom.section, points: square.slice(0, 2) })).toMatch(/^Outline needs at least 3 points \(has 2\)/);
-    expect(customSectionError({ ...custom.section, holes: [[], square] })).toMatch(/^Hole 1/);
-    expect(customSectionError({ ...defaults.section, points: [] })).toBeNull(); // other shapes ignore the polygon
-  });
-
-  it("replaces one loop at a time", () => {
-    const v = { points: square, holes: [[], []] as typeof square[] };
-    expect(setLoop(v, 0, square.slice(1)).points).toHaveLength(3);
-    expect(setLoop(v, 2, square).holes.map((h) => h.length)).toEqual([0, 4]);
-    expect(loopsOf(v)).toHaveLength(3);
-    expect(loopError(square, 0)).toBeNull();
-    expect(loopError([], 2)).toMatch(/^Hole 2/);
-  });
-
-  it("sends custom_material only for the Custom material and keeps it in the link", () => {
-    expect(sectionInputs(defaults)).not.toHaveProperty("custom_material");
-    const c = { ...defaults, material: CUSTOM_MATERIAL, customMaterial: { E: 70e9, nu: 0.33, rho: 2700, yield_strength: 250e6 } };
-    for (const inputs of [sectionInputs(c), beamInputs(c), torsionInputs(c)]) {
-      expect(inputs).toMatchObject({ material: "Custom", custom_material: { E: 70e9, nu: 0.33, rho: 2700, yield_strength: 250e6 } });
+  it("starts with one custom material named Custom and always sends the whole list", () => {
+    expect(defaults.customMaterials).toEqual([DEFAULT_CUSTOM_MATERIAL]);
+    const s = { ...defaults, customMaterials: [DEFAULT_CUSTOM_MATERIAL, alu] };
+    for (const inputs of [sectionInputs(s), beamInputs(s), torsionInputs(s)]) {
+      expect(inputs).toMatchObject({ material: "Steel", custom_materials: [DEFAULT_CUSTOM_MATERIAL, alu] });
+      expect(inputs).not.toHaveProperty("custom_material");
     }
-    expect(torsionInputs(defaults)).not.toHaveProperty("custom_material");
-    const diff = stateDiff(c, defaults);
-    expect(diff).toEqual({ material: "Custom", customMaterial: c.customMaterial });
-    expect(mergeState(defaults, diff)).toEqual(c);
-    // the values travel even when equal to the defaults; without Custom they stay out of the link
-    expect(stateDiff({ ...defaults, material: CUSTOM_MATERIAL }, defaults)).toEqual({ material: "Custom", customMaterial: DEFAULT_CUSTOM_MATERIAL });
-    expect(stateDiff({ ...defaults, customMaterial: c.customMaterial }, defaults)).toEqual({});
   });
 
-  it("reads schema defaults and ignores malformed custom material values", () => {
-    expect(defaults.customMaterial).toEqual(DEFAULT_CUSTOM_MATERIAL);
-    const fromSchema = defaultState({ shape: "i_beam", custom_material: { E: 1e9, nu: 0.2, rho: 1000, yield_strength: 1e6 } }, { section: {}, material: "Steel" });
-    expect(fromSchema.customMaterial).toEqual({ E: 1e9, nu: 0.2, rho: 1000, yield_strength: 1e6 });
-    expect(mergeState(defaults, { customMaterial: { E: "x", rho: 1 } }).customMaterial).toEqual({ ...DEFAULT_CUSTOM_MATERIAL, rho: 1 });
-    expect(fromToolInputs(SECTION_TOOL, { shape: "custom", material: "Custom", custom_material: { rho: 1 } }))
-      .toEqual({ section: { shape: "custom" }, material: "Custom", customMaterial: { rho: 1 } });
-    expect(fromToolInputs(BEAM_TOOL, { material: "Custom", custom_material: { rho: 1 }, length: 2 }))
-      .toEqual({ material: "Custom", customMaterial: { rho: 1 }, beam: { length: 2 } });
+  it("keeps the list out of the link unless the section uses a custom material, then sends all of it", () => {
+    const s = { ...defaults, customMaterials: [DEFAULT_CUSTOM_MATERIAL, alu] };
+    expect(stateDiff(s, defaults)).toEqual({});
+    expect(usedCustomNames(s)).toEqual([]);
+    const main = { ...s, material: "Alu" };
+    expect(stateDiff(main, defaults)).toEqual({ material: "Alu", customMaterials: s.customMaterials });
+    expect(mergeState(defaults, stateDiff(main, defaults))).toEqual(main);
+    // a wall's material counts too (only for the Custom cross section)
+    const walls = channel.walls.map((w, k) => (k === 1 ? { ...w, material: "Alu" } : w));
+    const w = { ...walled(walls), customMaterials: s.customMaterials };
+    expect(usedCustomNames(w)).toEqual(["Alu"]);
+    expect(stateDiff(w, defaults)).toMatchObject({ customMaterials: s.customMaterials });
+    expect(usedCustomNames({ ...w, section: { ...w.section, shape: "i_beam" } })).toEqual([]);
   });
 
-  it("rejects the drawn polygon as a library torsion section", () => {
-    const t = defaults.torsion;
-    expect(torsionError(t, defaults.shear, "custom")).toMatch(/Drawn section \(tab 5\)/);
-    expect(torsionError({ ...t, section_source: "drawn" }, defaults.shear, "custom")).toBeNull();
-    expect(torsionError(t, defaults.shear, "i_beam")).toBeNull();
+  it("lists the materials of the Custom cross section, main material first used", () => {
+    expect(sectionMaterials(defaults)).toEqual(["Steel"]);
+    expect(sectionMaterials(walled())).toEqual(["Steel"]);
+    const walls = channel.walls.map((w, k) => (k === 1 ? { ...w, material: "Alu" } : w));
+    expect(sectionMaterials(walled(walls))).toEqual(["Steel", "Alu"]);
+    expect(sectionMaterials(walled(walls.map((w) => ({ ...w, material: "Alu" }))))).toEqual(["Alu"]);
+    expect(sectionMaterials({ ...walled(walls), section: { ...walled(walls).section, shape: "i_beam" } })).toEqual(["Steel"]);
+  });
+
+  it("names new materials Custom 2, Custom 3, … and checks names", () => {
+    const one = [DEFAULT_CUSTOM_MATERIAL];
+    const two = addCustomMaterial(one);
+    expect(two.name).toBe("Custom 2");
+    expect(two.list).toEqual([DEFAULT_CUSTOM_MATERIAL, { ...DEFAULT_CUSTOM_MATERIAL, name: "Custom 2" }]);
+    expect(addCustomMaterial(two.list).name).toBe("Custom 3");
+    expect(addCustomMaterial([{ ...DEFAULT_CUSTOM_MATERIAL, name: "Custom 2" }]).name).toBe("Custom");
+    expect(customNameError("", two.list, "Custom")).toMatch(/required/);
+    expect(customNameError("Custom 2", two.list, "Custom")).toMatch(/already/);
+    expect(customNameError("Custom", two.list, "Custom")).toBeNull();
+    expect(customNameError("Steel", two.list, "Custom", ["Steel"])).toMatch(/already/);
+    expect(customNameError("Alu", two.list, "Custom")).toBeNull();
+  });
+
+  it("renames a material in the list, the main material and the walls", () => {
+    const walls = channel.walls.map((w, k) => (k === 1 ? { ...w, material: "Alu" } : w));
+    const s = { ...walled(walls), material: "Alu", customMaterials: [DEFAULT_CUSTOM_MATERIAL, alu] };
+    const r = renameCustomMaterial(s, "Alu", "Zinc");
+    expect(r.customMaterials?.map((m) => m.name)).toEqual(["Custom", "Zinc"]);
+    expect(r.material).toBe("Zinc");
+    expect((r.section?.walls as { material?: string }[])[1].material).toBe("Zinc");
+    expect((r.section?.walls as { material?: string }[])[0]).toBe(walls[0]); // untouched walls are not copied
+    expect(renameCustomMaterial(s, "Alu", "Alu")).toEqual({});
+  });
+
+  it("deletes a material: walls fall back to the main material, the main to the fallback; the last one stays", () => {
+    const walls = channel.walls.map((w, k) => (k === 1 ? { ...w, material: "Alu" } : w));
+    const s = { ...walled(walls), material: "Alu", customMaterials: [DEFAULT_CUSTOM_MATERIAL, alu] };
+    const r = deleteCustomMaterial(s, "Alu", "Steel");
+    expect(r.customMaterials).toEqual([DEFAULT_CUSTOM_MATERIAL]);
+    expect(r.material).toBe("Steel");
+    expect((r.section?.walls as { material?: string }[])[1].material).toBe("");
+    expect(deleteCustomMaterial({ ...s, customMaterials: [alu] }, "Alu", "Steel")).toEqual({});
+  });
+
+  it("reads schema defaults and ignores malformed values", () => {
+    const fromSchema = defaultState({ shape: "i_beam", custom_materials: [{ name: "Foam", E: 1e9, nu: 0.2, rho: 100, yield_strength: 1e6, f_t: null, f_c: 2e6 }] },
+      { section: {}, material: "Steel" });
+    expect(fromSchema.customMaterials).toEqual([{ name: "Foam", E: 1e9, nu: 0.2, rho: 100, yield_strength: 1e6, f_t: null, f_c: 2e6 }]);
+    expect(mergeState(defaults, { customMaterials: [{ name: "A", E: "x", rho: 1, f_t: -5 }, { name: "A" }] }).customMaterials)
+      .toEqual([{ ...DEFAULT_CUSTOM_MATERIAL, name: "A", rho: 1 }, { ...DEFAULT_CUSTOM_MATERIAL, name: "A 2" }]);
+    expect(mergeState(defaults, { customMaterials: [] }).customMaterials).toEqual(defaults.customMaterials);
+  });
+
+  it("turns an old single custom material into the entry Custom", () => {
+    expect(mergeState(defaults, { material: "Custom", customMaterial: { E: 70e9, rho: 2700 } }).customMaterials)
+      .toEqual([{ ...DEFAULT_CUSTOM_MATERIAL, E: 70e9, rho: 2700 }]);
+    expect(fromToolInputs(SECTION_TOOL, { shape: "i_beam", material: "Custom", custom_material: { rho: 1 } }))
+      .toEqual({ section: { shape: "i_beam" }, material: "Custom", customMaterial: { rho: 1 } });
+    expect(fromToolInputs(BEAM_TOOL, { material: "Alu", custom_materials: [alu], length: 2 }))
+      .toEqual({ material: "Alu", customMaterials: [alu], beam: { length: 2 } });
+  });
+
+  it("falls back to the default section for the removed drawn polygon and says so", () => {
+    const old = { section: { shape: "custom", points: [{ z: 0, y: 0 }], holes: [] }, material: "Aluminium" };
+    expect(hasRemovedShape(old)).toBe(true);
+    expect(hasRemovedShape({ section: { shape: "i_beam" } })).toBe(false);
+    expect(hasRemovedShape({})).toBe(false);
+    const merged = mergeState(defaults, old);
+    expect(merged.section).toEqual(defaults.section);
+    expect(merged.material).toBe("Aluminium");
+    expect(mergeState(defaults, { section: { shape: "i_beam", points: [], holes: [] } }).section).toEqual(defaults.section);
+  });
+
+  it("labels the Custom cross section", () => {
+    expect(sectionLabel({ shape: "thin_walled" })).toBe("custom cross section");
+    expect(sectionLabel({ shape: "profile", profile: "IPE 200" })).toBe("IPE 200");
+    expect(sectionLabel({ shape: "i_beam" })).toBe("i beam");
+  });
+
+  it("reads and writes the custom list from localStorage, migrating the old single material", () => {
+    const store: Record<string, string> = {};
+    vi.stubGlobal("localStorage", { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => void (store[k] = v) });
+    try {
+      expect(loadCustomMaterials()).toBeNull();
+      store["aa-custom-material"] = JSON.stringify({ E: 70e9, nu: 0.3, rho: 2700, yield_strength: 250e6 });
+      expect(loadCustomMaterials()).toEqual([{ ...DEFAULT_CUSTOM_MATERIAL, E: 70e9, rho: 2700, yield_strength: 250e6 }]);
+      saveCustomMaterials([DEFAULT_CUSTOM_MATERIAL, alu]);
+      expect(loadCustomMaterials()).toEqual([DEFAULT_CUSTOM_MATERIAL, alu]);
+      store["aa-custom-materials"] = "not json";
+      expect(loadCustomMaterials()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("bending stress per material part", () => {
+  const parts: StressPart[] = [
+    { name: "wall 0 (Steel)", material: "Steel", n: 1, y_min: 0.099, y_max: 0.1, f_t: 235e6, f_c: 235e6 },
+    { name: "wall 1 (Alu)", material: "Alu", n: 1 / 3, y_min: 0, y_max: 0.1, f_t: 250e6, f_c: 150e6 },
+  ];
+
+  it("parses the result parts and treats a missing strength as NaN", () => {
+    const p = parseStressParts([{ name: "a", material: "Steel", n: 1, y_min: 0, y_max: 0.1, f_t: 235e6, f_c: null }, null, "x"]);
+    expect(p).toHaveLength(1);
+    expect(p[0]).toMatchObject({ name: "a", material: "Steel", n: 1, f_t: 235e6 });
+    expect(p[0].f_c).toBeNaN();
+    expect(parseStressParts(undefined)).toEqual([]);
+  });
+
+  it("is composite only with more than one material", () => {
+    expect(isComposite(parts)).toBe(true);
+    expect(isComposite([parts[0], { ...parts[0], name: "wall 2 (Steel)" }])).toBe(false);
+    expect(isComposite([])).toBe(false);
+  });
+
+  it("scales the stress of each part by its modular ratio around the neutral axis", () => {
+    // neutral axis at 0.05 m; the top fibre (0.1 m, steel, n = 1) carries 100 MPa compression
+    const rows = partStresses(parts, -100e6, 0.05);
+    expect(rows[0].top).toBeCloseTo(-100e6);
+    expect(rows[0].bottom).toBeCloseTo(-100e6 * (0.05 - 0.099) / (0.05 - 0.1));
+    // the web's own top fibre is at the same height but carries only 1/3 of the stress: the jump at the material boundary
+    expect(rows[1].top).toBeCloseTo(-100e6 / 3);
+    expect(rows[1].bottom).toBeCloseTo(100e6 / 3);
+    expect(partStresses([], 1, 0)).toEqual([]);
+    expect(partStresses(parts, 5, 0.1)[0].top).toBe(0); // neutral axis at the top fibre: no stress to scale from
   });
 });
 
@@ -640,7 +728,6 @@ describe("drawn walls section (shape thin_walled)", () => {
   it("lets the torsion tab use the drawn walls from the library source", () => {
     const t = defaults.torsion;
     expect(torsionError(t, undefined, "thin_walled", walled.section)).toBeNull();
-    expect(torsionError(t, undefined, "thin_walled", { ...walled.section, walls: [] })).toMatch(/^Drawn walls \(tab 1\)/);
-    expect(torsionError(t, undefined, "custom")).toMatch(/drawn polygon/);
+    expect(torsionError(t, undefined, "thin_walled", { ...walled.section, walls: [] })).toMatch(/^Custom cross section \(tab 1\)/);
   });
 });

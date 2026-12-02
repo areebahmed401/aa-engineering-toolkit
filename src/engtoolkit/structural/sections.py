@@ -73,6 +73,13 @@ class SectionProperties(Result):
     CoS_z: float = rfield("m", "Shear centre from left edge")
     mass_per_m: float = rfield("kg/m", "Mass per metre")
     designation: str = rfield("", "Section", default="")
+    # Stiffnesses with the material (composite sections: transformed-section sums over the walls)
+    EI_y: float = rfield("N·m^2", "Bending stiffness E·Iyy", default=math.nan)
+    EA: float = rfield("N", "Axial stiffness E·A", default=math.nan)
+    GJ: float = rfield("N·m^2", "Torsional stiffness G·J", default=math.nan)
+    A_geom: float = rfield("m^2", "Geometric area (composite: Σ A_i; A above is the equivalent area)",
+                           default=math.nan)
+    y_neutral: float = rfield("m", "Neutral axis height from bottom (modulus-weighted centroid)", default=math.nan)
 
 
 # =========================================================
@@ -189,12 +196,30 @@ class CrossSection(ABC):
     def W_Torsion(self) -> float:
         return self.W_torsion
 
-    def properties(self, rho: float = 7850.0) -> SectionProperties:
+    @property
+    def A_geom(self) -> float:
+        """Geometric area; differs from ``area`` (equivalent area) only for composite sections."""
+        return self.area
+
+    def mass_per_m(self, rho: float = 7850.0) -> float:
+        """Mass per metre [kg/m] for density ``rho`` (composite sections sum their walls' own densities)."""
+        return self.area * rho
+
+    def stress_parts(self) -> list[dict]:
+        """
+        Parts of the section for bending stresses: [{name, material (None = the beam's), n (modular ratio
+        E_i/E_ref), y_min, y_max (extreme fibre heights, class frame)}]. One-material sections: one part.
+        """
+        return [{"name": "", "material": None, "n": 1.0, "y_min": 0.0, "y_max": self.height}]
+
+    def properties(self, rho: float = 7850.0, E: float = math.nan, G: float = math.nan) -> SectionProperties:
+        """Section properties; ``E`` and ``G`` (reference material) give EI_y, EA and GJ."""
         return SectionProperties(
             shape=type(self).__name__, area=self.area, Iyy=self.Iyy, Izz=self.Izz, Iyz=self.Iyz, Ip=self.Ip,
             W_el_y=self.W_el_y, r_y=self.Rg, J_torsion=self.J_torsion, W_torsion=self.W_torsion,
             C_warping=self.C_torsion, height=self.height, width=self.width, CoG_y=self.CoG_y, CoG_z=self.CoG_z,
-            CoS_y=self.CoS_y, CoS_z=self.CoS_z, mass_per_m=self.area * rho, designation=self.name,
+            CoS_y=self.CoS_y, CoS_z=self.CoS_z, mass_per_m=self.mass_per_m(rho), designation=self.name,
+            EI_y=E * self.Iyy, EA=E * self.area, GJ=G * self.J_torsion, A_geom=self.A_geom, y_neutral=self.CoG_y,
         )
 
 
@@ -745,19 +770,7 @@ class LBeam(CrossSection):
         return {"outer": [(0, 0), (L, 0), (L, t), (t, t), (t, L), (0, L)], "holes": []}
 
 
-#---------- USER-DRAWN POLYGON ---------------------------
-
-def _clean_ring(points) -> list[Point]:
-    """Floats, without consecutive duplicates or a repeated closing point."""
-    ring: list[Point] = []
-    for p in points:
-        q = (float(p[0]), float(p[1]))
-        if not ring or q != ring[-1]:
-            ring.append(q)
-    if len(ring) > 1 and ring[0] == ring[-1]:
-        ring.pop()
-    return ring
-
+#---------- USER-DRAWN THIN-WALLED SECTION ---------------
 
 def _ring_integrals(ring: list[Point]) -> tuple[float, float, float, float, float, float]:
     """Signed ∫dA, ∫z dA, ∫y dA, ∫z² dA, ∫y² dA, ∫zy dA of a closed polygon (Green's theorem, CCW positive)."""
@@ -776,159 +789,59 @@ def _ring_integrals(ring: list[Point]) -> tuple[float, float, float, float, floa
     return A / 2, Sz / 6, Sy / 6, Izz / 12, Iyy / 12, Izy / 24
 
 
-def _orient(a: Point, b: Point, c: Point) -> float:
-    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-
-
-def _segments_cross(p1: Point, p2: Point, q1: Point, q2: Point, tol: float) -> bool:
-    """True if the segments touch or cross (collinear overlaps included)."""
-    d1, d2 = _orient(q1, q2, p1), _orient(q1, q2, p2)
-    d3, d4 = _orient(p1, p2, q1), _orient(p1, p2, q2)
-    if ((d1 > tol and d2 < -tol) or (d1 < -tol and d2 > tol)) and \
-            ((d3 > tol and d4 < -tol) or (d3 < -tol and d4 > tol)):
-        return True
-
-    def on_seg(a, b, p, d):
-        return abs(d) <= tol and min(a[0], b[0]) - 1e-12 <= p[0] <= max(a[0], b[0]) + 1e-12 \
-            and min(a[1], b[1]) - 1e-12 <= p[1] <= max(a[1], b[1]) + 1e-12
-
-    return on_seg(q1, q2, p1, d1) or on_seg(q1, q2, p2, d2) or on_seg(p1, p2, q1, d3) or on_seg(p1, p2, q2, d4)
-
-
-def _edges(ring: list[Point]) -> list[tuple[Point, Point]]:
-    return [(ring[i], ring[(i + 1) % len(ring)]) for i in range(len(ring))]
-
-
-def _self_intersects(ring: list[Point], tol: float) -> bool:
-    edges, n = _edges(ring), len(ring)
-    for i in range(n):
-        for j in range(i + 2, n):
-            if i == 0 and j == n - 1:  # adjacent through the closing vertex
-                continue
-            if _segments_cross(*edges[i], *edges[j], tol):
-                return True
-    return False
-
-
-def _rings_cross(a: list[Point], b: list[Point], tol: float) -> bool:
-    return any(_segments_cross(*ea, *eb, tol) for ea in _edges(a) for eb in _edges(b))
-
-
-def _point_in_ring(p: Point, ring: list[Point]) -> bool:
-    """Ray casting (points on the boundary may go either way; edge crossings are checked separately)."""
-    z, y = p
-    inside = False
-    n = len(ring)
-    for i in range(n):
-        z0, y0 = ring[i]
-        z1, y1 = ring[(i + 1) % n]
-        if (y0 > y) != (y1 > y) and z < z0 + (y - y0) * (z1 - z0) / (y1 - y0):
-            inside = not inside
-    return inside
-
-
-class PolygonSection(CrossSection):
-    """
-    Solid polygon drawn by the user, with optional polygonal holes. Points are (z horizontal, y vertical up)
-    in metres, any winding order. Area, centroid and second moments are exact (Green's theorem); torsion
-    and shear-centre properties are not computed (NaN).
-    """
-
-    designation = "Drawn polygon"
-
-    def __init__(self, outer: list[Point], holes: list[list[Point]] | None = None):
-        outer = _clean_ring(outer)
-        holes = [_clean_ring(h) for h in (holes or [])]
-        if len(outer) < 3:
-            raise ValueError("The outline needs at least 3 points")
-        zs, ys = [p[0] for p in outer], [p[1] for p in outer]
-        self._z0, self._y0 = min(zs), min(ys)
-        self._w, self._h = max(zs) - self._z0, max(ys) - self._y0
-        size = max(self._w, self._h)
-        if size <= 0:
-            raise ValueError("The outline has zero area")
-        # Work in the bounding-box frame (bottom-left at 0, 0)
-        shift = lambda ring: [(z - self._z0, y - self._y0) for z, y in ring]  # noqa: E731
-        outer, holes = shift(outer), [shift(h) for h in holes]
-        tol = 1e-12 * size**2  # orientation tolerance (area units)
-        if abs(_ring_integrals(outer)[0]) <= 1e-9 * size**2:
-            raise ValueError("The outline has zero area")
-        if _self_intersects(outer, tol):
-            raise ValueError("The outline crosses itself; draw the points in order around the shape")
-        for k, h in enumerate(holes, 1):
-            if len(h) < 3:
-                raise ValueError(f"Hole {k} needs at least 3 points")
-            if abs(_ring_integrals(h)[0]) <= 1e-9 * size**2:
-                raise ValueError(f"Hole {k} has zero area")
-            if _self_intersects(h, tol):
-                raise ValueError(f"Hole {k} crosses itself; draw its points in order around the hole")
-            if not all(_point_in_ring(p, outer) for p in h) or _rings_cross(h, outer, tol):
-                raise ValueError(f"Hole {k} must lie strictly inside the outline")
-            for m, other in enumerate(holes[:k - 1], 1):
-                if any(_point_in_ring(p, other) for p in h) or any(_point_in_ring(p, h) for p in other) \
-                        or _rings_cross(h, other, tol):
-                    raise ValueError(f"Holes {m} and {k} overlap")
-        self.outer, self.holes = outer, holes
-
-        # Sum the rings: outer counts positive, holes negative, whatever their winding
-        tot = [0.0] * 6
-        for ring, sign in [(outer, 1.0)] + [(h, -1.0) for h in holes]:
-            vals = _ring_integrals(ring)
-            s = sign * (1.0 if vals[0] > 0 else -1.0)
-            tot = [t + s * v for t, v in zip(tot, vals)]
-        A, Sz, Sy, Izz0, Iyy0, Izy0 = tot
-        if A <= 1e-9 * size**2:
-            raise ValueError("The holes leave no material (net area must be positive)")
-        self._A = A
-        self._zc, self._yc = Sz / A, Sy / A
-        self._Iyy = Iyy0 - A * self._yc**2
-        self._Izz = Izz0 - A * self._zc**2
-        self._Iyz = Izy0 - A * self._zc * self._yc
-
-    width = property(lambda self: self._w)
-    height = property(lambda self: self._h)
-    area = property(lambda self: self._A)
-    Iyy = property(lambda self: self._Iyy)
-    Izz = property(lambda self: self._Izz)
-    Iyz = property(lambda self: self._Iyz)
-    CoG_y = property(lambda self: self._yc)
-    CoG_z = property(lambda self: self._zc)
-    CoS_y = property(lambda self: math.nan)
-    CoS_z = property(lambda self: math.nan)
-    J_torsion = property(lambda self: math.nan)
-    W_torsion = property(lambda self: math.nan)
-    C_torsion = property(lambda self: math.nan)
-
-    def outline(self):
-        return {"outer": list(self.outer), "holes": [list(h) for h in self.holes]}
-
-
-#---------- USER-DRAWN THIN-WALLED SECTION ---------------
-
 class ThinWalledSection(CrossSection):
     """
     Thin-walled section drawn as nodes and straight walls (the Shear-flow tab's model): ``nodes`` [(x2, x3)]
-    in m with x2 right and x3 DOWN, ``walls`` [(i, j, h[, G])] with h the wall thickness (G is ignored: one
-    material). Each wall is a solid rectangular strip of length l and thickness h centred on its mid-line;
-    area, centroid and second moments are the exact sums over the strips, so material where strips overlap
-    at a joint counts twice (the usual thin-walled approximation, error of order h/l). Torsion: open
-    sections J = Σ l h³/3, W_T = J/h_max, warping constant and shear centre from the sectorial coordinate;
-    closed (multi-cell) sections J and W_T from the Bredt shear flow for a unit torque, C_T = 0. Positions
-    follow the class convention (y up, measured from the bounding box of the strips, bottom-left at 0, 0).
+    in m with x2 right and x3 DOWN, ``walls`` [(i, j, h[, G])] with h the wall thickness (a G in the tuple is
+    ignored: the shear moduli come from the materials). Each wall is a solid rectangular strip of length l and
+    thickness h centred on its mid-line; strip integrals are exact, so material where strips overlap at a joint
+    counts twice (the usual thin-walled approximation, error of order h/l). Positions follow the class
+    convention (y up, measured from the bounding box of the strips, bottom-left at 0, 0).
+
+    Composite (perfectly bonded walls of different materials): ``material`` is the reference (main) material
+    and ``wall_materials`` gives each wall its own Material (None = the reference). Without ``material`` the
+    section is one material (n = 1 for every wall). Transformed-section theory with modular ratios
+    n_i = E_i/E_ref:
+    - area, Iyy, Izz, Iyz are EQUIVALENT values in the reference material (Σ n_i A_i, Σ n_i I_i about the
+      modulus-weighted centroid = neutral axis), so E_ref·I is the true bending stiffness; ``A_geom`` = Σ A_i;
+    - torsion: open GJ = Σ G_i l h³/3, closed (multi-cell) GJ from the Bredt flows with ∮ t/(G_i h) ds;
+      J_torsion = GJ/G_ref (equivalent in the reference material, so G_ref·J_torsion = GJ);
+      W_torsion = T/τ_max: open τ_max = max(G_i h_i)·T/GJ, i.e. W_T = GJ/max(G_i h_i) (= J/h_max for one
+      material); closed τ_max = max |t/h| of the Bredt flows for a unit torque;
+    - shear centre and warping constant: the bending-shear part uses the transformed thickness n_i·h_i (the
+      standard transformed-section approach; ∮ t/(G h) ds still uses the real G_i h_i), so C_torsion is the
+      equivalent ∫ω² n h ds and E_ref·C_torsion the warping stiffness;
+    - mass per metre Σ ρ_i A_i (see :meth:`properties`).
     """
 
-    designation = "Drawn walls"
+    designation = "Custom cross section"
 
-    def __init__(self, nodes, walls):
+    def __init__(self, nodes, walls, material: Material | None = None,
+                 wall_materials: list[Material | None] | None = None):
         import numpy as np
 
         from .thin_walled import _validate, _wall_tuples, sectorial, shear_flow
 
         P = np.asarray(nodes, dtype=float)
-        wt = [(i, j, h, 1.0) for i, j, h, _ in _wall_tuples(walls)]  # one material: G is a dummy constant
+        wt = [(i, j, h, 1.0) for i, j, h, _ in _wall_tuples(walls)]  # geometry only: G is a dummy constant
         _validate(P, wt)
         self.nodes = [(float(x2), float(x3)) for x2, x3 in P]
         self.walls = [(int(i), int(j), float(h)) for i, j, h, _ in wt]
+        W = len(self.walls)
+        wall_materials = list(wall_materials or [None] * W)
+        if len(wall_materials) != W:
+            raise ValueError(f"wall_materials has {len(wall_materials)} entries for {W} walls")
+        if material is None and any(m is not None for m in wall_materials):
+            raise ValueError("Walls with their own material need the reference (main) material")
+        self.material = material
+        self.wall_materials = [m if m is not None else material for m in wall_materials]
+        if material is None:
+            n = [1.0] * W
+            g = [1.0] * W  # G_i/G_ref
+        else:
+            n = [m.E / material.E for m in self.wall_materials]
+            g = [m.G / material.G for m in self.wall_materials]
+        self.n = n
 
         # Strip rectangles in (z = x2, y = −x3), counter-clockwise
         strips = []
@@ -944,10 +857,14 @@ class ThinWalledSection(CrossSection):
         self.strips = [[(float(z - self._z0), float(y - self._y0)) for z, y in s] for s in strips]
 
         tot = [0.0] * 6
-        for s in self.strips:
-            tot = [t + v for t, v in zip(tot, _ring_integrals(s))]
+        self._A_walls = []
+        for s, nk in zip(self.strips, n):
+            vals = _ring_integrals(s)
+            self._A_walls.append(vals[0])
+            tot = [t + nk * v for t, v in zip(tot, vals)]
         A, Sz, Sy, Izz0, Iyy0, Izy0 = tot
         self._A = A
+        self._A_geom = float(sum(self._A_walls))
         self._zc, self._yc = Sz / A, Sy / A
         self._Iyy = Iyy0 - A * self._yc**2
         self._Izz = Izz0 - A * self._zc**2
@@ -955,29 +872,38 @@ class ThinWalledSection(CrossSection):
 
         # Torsion and shear centre from the mid-line model
         hs = np.array([w[2] for w in self.walls])
+        gs, ns = np.array(g), np.array(n)
         l = np.hypot(*(P[[w[1] for w in self.walls]] - P[[w[0] for w in self.walls]]).T)
         scale = float(np.ptp(P, axis=0).max())
         d = P - P[self.walls[0][0]]
         e = (P[self.walls[0][1]] - P[self.walls[0][0]]) / l[0]
         self._open = len(self.walls) - len(P) + 1 == 0
         self._midline = None
+        one_G = all(gk == g[0] for gk in g)
+        # Saint-Venant (open) torsion: J_torsion = Σ (G_i/G_ref) l h³/3, W_T = J_torsion/max((G_i/G_ref) h_i)
+        J_open = float(np.sum(gs * l * hs**3) / 3)
+        W_open = J_open / float((gs * hs).max())
         if float(np.max(np.abs(d[:, 0] * e[1] - d[:, 1] * e[0]))) <= 1e-9 * scale:
             # All walls on one line (e.g. a single flat strip): no warping, shear centre at the centroid
-            self._J = float(np.sum(l * hs**3) / 3)
-            self._W = self._J / float(hs.max())
+            self._J, self._W = J_open, W_open
             self._C, self._om = 0.0, 0.0
             self._sc = (self._zc, self._yc)
             return
-        sf = shear_flow(self.nodes, wt, Q2=0.0, Q3=0.0, Mt=1.0)
+        # walls for torsion (real h, G_i/G_ref) and for bending shear (transformed n h; G/n keeps G h real)
+        w_tors = [(i, j, h, gk) for (i, j, h), gk in zip(self.walls, g)]
+        w_bend = [(i, j, h * nk, gk / nk) for (i, j, h), nk, gk in zip(self.walls, n, g)]
+        sf = shear_flow(self.nodes, w_bend, Q2=0.0, Q3=0.0, Mt=1.0)
         if sf.n_cells == 0:
-            sw = sectorial(self.nodes, wt)
-            self._J = float(np.sum(l * hs**3) / 3)
-            self._W = self._J / float(hs.max())
+            sw = sectorial(self.nodes, w_bend)
+            self._J, self._W = J_open, W_open
             self._C, self._om = sw.C_T, sw.omega_max
             x2, x3 = sw.x2_SC, sw.x3_SC
-            self._midline = (list(self.nodes), list(self.walls))
+            self._midline = (list(self.nodes), [(i, j, h * nk) for (i, j, h), nk in zip(self.walls, ns)])
         else:
-            self._J, self._W = sf.J_T, 1 / sf.tau_max
+            st = sf if w_tors == w_bend else shear_flow(self.nodes, w_tors, Q2=0.0, Q3=0.0, Mt=1.0)
+            # one G: the geometric Bredt J_T; else GJ/G_ref = 1/ϑ' for a unit torque (∮ t/(G_i h) ds)
+            self._J = st.J_T if one_G else 1 / st.twist_rate
+            self._W = 1 / st.tau_max
             self._C, self._om = 0.0, math.nan
             x2, x3 = sf.x2_SC, sf.x3_SC
         self._sc = (x2 - self._z0, -x3 - self._y0)
@@ -985,6 +911,7 @@ class ThinWalledSection(CrossSection):
     width = property(lambda self: self._w)
     height = property(lambda self: self._h)
     area = property(lambda self: self._A)
+    A_geom = property(lambda self: self._A_geom)
     Iyy = property(lambda self: self._Iyy)
     Izz = property(lambda self: self._Izz)
     Iyz = property(lambda self: self._Iyz)
@@ -997,7 +924,23 @@ class ThinWalledSection(CrossSection):
     C_torsion = property(lambda self: self._C)
     omega_max = property(lambda self: self._om)
 
-    def midline(self):  # the drawn model itself (open, non-collinear sections only)
+    def mass_per_m(self, rho: float = 7850.0) -> float:
+        """Σ ρ_i A_i (geometric wall areas); walls without a material (one-material section) use ``rho``."""
+        rhos = [m.rho if m is not None else rho for m in self.wall_materials]
+        if all(r == rhos[0] for r in rhos):
+            return self._A_geom * rhos[0]
+        return float(sum(a * r for a, r in zip(self._A_walls, rhos)))
+
+    def stress_parts(self) -> list[dict]:
+        """One part per wall: its strip's height range, modular ratio and material (None = the beam's)."""
+        out = []
+        for k, (s, nk, m) in enumerate(zip(self.strips, self.n, self.wall_materials)):
+            ys = [p[1] for p in s]
+            out.append({"name": f"wall {k}" + (f" ({m.name})" if m is not None else ""), "material": m, "n": nk,
+                        "y_min": min(ys), "y_max": max(ys)})
+        return out
+
+    def midline(self):  # the drawn model (open, non-collinear sections only; thickness transformed n h)
         return self._midline
 
     def outline(self):
@@ -1036,7 +979,7 @@ class Beam:
         self.loads.append(load)
 
     def get_mass(self):  # kg
-        return self.shape.area * self.length * self.rho
+        return self.shape.mass_per_m(self.rho) * self.length
 
 
 class Plate(Beam):
