@@ -903,6 +903,108 @@ class PolygonSection(CrossSection):
         return {"outer": list(self.outer), "holes": [list(h) for h in self.holes]}
 
 
+#---------- USER-DRAWN THIN-WALLED SECTION ---------------
+
+class ThinWalledSection(CrossSection):
+    """
+    Thin-walled section drawn as nodes and straight walls (the Shear-flow tab's model): ``nodes`` [(x2, x3)]
+    in m with x2 right and x3 DOWN, ``walls`` [(i, j, h[, G])] with h the wall thickness (G is ignored: one
+    material). Each wall is a solid rectangular strip of length l and thickness h centred on its mid-line;
+    area, centroid and second moments are the exact sums over the strips, so material where strips overlap
+    at a joint counts twice (the usual thin-walled approximation, error of order h/l). Torsion: open
+    sections J = Σ l h³/3, W_T = J/h_max, warping constant and shear centre from the sectorial coordinate;
+    closed (multi-cell) sections J and W_T from the Bredt shear flow for a unit torque, C_T = 0. Positions
+    follow the class convention (y up, measured from the bounding box of the strips, bottom-left at 0, 0).
+    """
+
+    designation = "Drawn walls"
+
+    def __init__(self, nodes, walls):
+        import numpy as np
+
+        from .thin_walled import _validate, _wall_tuples, sectorial, shear_flow
+
+        P = np.asarray(nodes, dtype=float)
+        wt = [(i, j, h, 1.0) for i, j, h, _ in _wall_tuples(walls)]  # one material: G is a dummy constant
+        _validate(P, wt)
+        self.nodes = [(float(x2), float(x3)) for x2, x3 in P]
+        self.walls = [(int(i), int(j), float(h)) for i, j, h, _ in wt]
+
+        # Strip rectangles in (z = x2, y = −x3), counter-clockwise
+        strips = []
+        for i, j, h in self.walls:
+            (z1, y1), (z2, y2) = (P[i, 0], -P[i, 1]), (P[j, 0], -P[j, 1])
+            l = math.hypot(z2 - z1, y2 - y1)
+            nz, ny = -(y2 - y1) / l * h / 2, (z2 - z1) / l * h / 2  # half-thickness normal (left of i → j)
+            strips.append([(z1 - nz, y1 - ny), (z2 - nz, y2 - ny), (z2 + nz, y2 + ny), (z1 + nz, y1 + ny)])
+        zs = [p[0] for s in strips for p in s]
+        ys = [p[1] for s in strips for p in s]
+        self._z0, self._y0 = min(zs), min(ys)
+        self._w, self._h = max(zs) - self._z0, max(ys) - self._y0
+        self.strips = [[(float(z - self._z0), float(y - self._y0)) for z, y in s] for s in strips]
+
+        tot = [0.0] * 6
+        for s in self.strips:
+            tot = [t + v for t, v in zip(tot, _ring_integrals(s))]
+        A, Sz, Sy, Izz0, Iyy0, Izy0 = tot
+        self._A = A
+        self._zc, self._yc = Sz / A, Sy / A
+        self._Iyy = Iyy0 - A * self._yc**2
+        self._Izz = Izz0 - A * self._zc**2
+        self._Iyz = Izy0 - A * self._zc * self._yc
+
+        # Torsion and shear centre from the mid-line model
+        hs = np.array([w[2] for w in self.walls])
+        l = np.hypot(*(P[[w[1] for w in self.walls]] - P[[w[0] for w in self.walls]]).T)
+        scale = float(np.ptp(P, axis=0).max())
+        d = P - P[self.walls[0][0]]
+        e = (P[self.walls[0][1]] - P[self.walls[0][0]]) / l[0]
+        self._open = len(self.walls) - len(P) + 1 == 0
+        self._midline = None
+        if float(np.max(np.abs(d[:, 0] * e[1] - d[:, 1] * e[0]))) <= 1e-9 * scale:
+            # All walls on one line (e.g. a single flat strip): no warping, shear centre at the centroid
+            self._J = float(np.sum(l * hs**3) / 3)
+            self._W = self._J / float(hs.max())
+            self._C, self._om = 0.0, 0.0
+            self._sc = (self._zc, self._yc)
+            return
+        sf = shear_flow(self.nodes, wt, Q2=0.0, Q3=0.0, Mt=1.0)
+        if sf.n_cells == 0:
+            sw = sectorial(self.nodes, wt)
+            self._J = float(np.sum(l * hs**3) / 3)
+            self._W = self._J / float(hs.max())
+            self._C, self._om = sw.C_T, sw.omega_max
+            x2, x3 = sw.x2_SC, sw.x3_SC
+            self._midline = (list(self.nodes), list(self.walls))
+        else:
+            self._J, self._W = sf.J_T, 1 / sf.tau_max
+            self._C, self._om = 0.0, math.nan
+            x2, x3 = sf.x2_SC, sf.x3_SC
+        self._sc = (x2 - self._z0, -x3 - self._y0)
+
+    width = property(lambda self: self._w)
+    height = property(lambda self: self._h)
+    area = property(lambda self: self._A)
+    Iyy = property(lambda self: self._Iyy)
+    Izz = property(lambda self: self._Izz)
+    Iyz = property(lambda self: self._Iyz)
+    CoG_y = property(lambda self: self._yc)
+    CoG_z = property(lambda self: self._zc)
+    CoS_y = property(lambda self: self._sc[1])
+    CoS_z = property(lambda self: self._sc[0])
+    J_torsion = property(lambda self: self._J)
+    W_torsion = property(lambda self: self._W)
+    C_torsion = property(lambda self: self._C)
+    omega_max = property(lambda self: self._om)
+
+    def midline(self):  # the drawn model itself (open, non-collinear sections only)
+        return self._midline
+
+    def outline(self):
+        """Strips may overlap at joints, so the first strip is ``outer`` and the others are ``parts``."""
+        return {"outer": list(self.strips[0]), "holes": [], "parts": [list(s) for s in self.strips[1:]]}
+
+
 # =========================================================
 # BEAM OBJECT
 # =========================================================

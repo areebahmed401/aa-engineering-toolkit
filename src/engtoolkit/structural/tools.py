@@ -19,13 +19,14 @@ from .loads import DistributedLoad, MomentLoad, PointLoad, support
 from .polplan import PolePlanResult, analyze_pole_plan
 from .sections import (
     Beam, CBeam, Circle, CrossSection, Ellipse, HollowCircle, IBeam, LBeam, PolygonSection, Rectangle,
-    RectangularTube, SectionProperties, TBeam, ZBeam,
+    RectangularTube, SectionProperties, TBeam, ThinWalledSection, ZBeam,
 )
 from .thin_walled import ShearFlowResult, sectorial, shear_flow
 from .torsion import solve_torsion
 
 ShapeName = Literal["rectangle", "square_tube", "rectangular_tube", "circle", "ellipse", "hollow_circle",
-                    "i_beam", "c_beam", "t_beam", "z_beam", "l_beam", "profile", "custom"]
+                    "i_beam", "c_beam", "t_beam", "z_beam", "l_beam", "profile", "custom",
+                    "thin_walled"]
 
 
 # Which SectionInputs dimensions each shape uses, with the label the dimension has for that shape.
@@ -49,12 +50,13 @@ SHAPE_FIELDS: dict[str, dict[str, str]] = {
     "l_beam": {"width": "Leg length b", "thickness": "Leg thickness t"},
     "profile": {"profile": "Catalog profile"},
     "custom": {},  # the web app shows a polygon editor (points, holes) instead of number fields
+    "thin_walled": {},  # the web app shows a node/wall editor (nodes, walls) instead of number fields
 }
 SHAPE_LABELS: dict[str, str] = {
     "rectangle": "Rectangle", "square_tube": "Square tube", "rectangular_tube": "Rectangular tube",
     "circle": "Circle", "ellipse": "Ellipse", "hollow_circle": "Hollow circle", "i_beam": "I-beam", "c_beam": "Channel (C)",
     "t_beam": "T-section", "z_beam": "Z-section", "l_beam": "Equal angle (L)", "profile": "Catalog IPE",
-    "custom": "Drawn polygon",
+    "custom": "Drawn polygon", "thin_walled": "Drawn walls",
 }
 
 
@@ -66,6 +68,30 @@ class PointInput(BaseModel):
 def _angle_points() -> list[PointInput]:  # 100 x 100 x 10 mm equal angle
     pts = [(0, 0), (0.1, 0), (0.1, 0.01), (0.01, 0.01), (0.01, 0.1), (0, 0.1)]
     return [PointInput(z=z, y=y) for z, y in pts]
+
+
+# ---------------- drawn thin-walled sections (section shape, shear flow, torsion) ----------------
+
+class NodeInput(BaseModel):
+    x2: float = Input(0.0, "m", "x2 (horizontal, right +)")
+    x3: float = Input(0.0, "m", "x3 (vertical, down +)")
+
+
+class WallInput(BaseModel):
+    i: int = Input(0, "", "Start node i (s runs i → j)", ge=0)
+    j: int = Input(1, "", "End node j", ge=0)
+    h: float = Input(0.002, "m", "Wall thickness h", gt=0)
+    G: float = Input(81e9, "Pa", "Shear modulus G", gt=0)
+
+
+def _channel_nodes() -> list[NodeInput]:
+    # Channel: 100 mm web, 50 mm flanges opening to +x2 (x3 points down)
+    return [NodeInput(x2=0.05, x3=0.0), NodeInput(x2=0.0, x3=0.0), NodeInput(x2=0.0, x3=0.1),
+            NodeInput(x2=0.05, x3=0.1)]
+
+
+def _channel_walls() -> list[WallInput]:
+    return [WallInput(i=0, j=1), WallInput(i=1, j=2), WallInput(i=2, j=3)]
 
 
 class SectionInputs(BaseModel):
@@ -84,6 +110,9 @@ class SectionInputs(BaseModel):
     # Plain (copied) defaults rather than default_factory so the JSON schema carries them: the web form
     # otherwise fills a list without a default with one blank item.
     holes: list[list[PointInput]] = Field(default=[], description="Hole outlines (shape = custom)")
+    nodes: list[NodeInput] = Field(default=_channel_nodes(), description="Wall nodes, x3 down (shape = thin_walled)")
+    walls: list[WallInput] = Field(default=_channel_walls(), description="Walls i → j with thickness h; G unused, "
+                                                                         "the material's G applies (shape = thin_walled)")
 
 
 def build_section(s: SectionInputs) -> CrossSection:
@@ -105,6 +134,8 @@ def build_section(s: SectionInputs) -> CrossSection:
         return IBeam.from_profile(s.profile)
     if s.shape == "custom":
         return PolygonSection([(p.z, p.y) for p in s.points], [[(p.z, p.y) for p in h] for h in s.holes])
+    if s.shape == "thin_walled":
+        return ThinWalledSection([(n.x2, n.x3) for n in s.nodes], [(w.i, w.j, w.h) for w in s.walls])
     cls = {"i_beam": IBeam, "c_beam": CBeam, "t_beam": TBeam, "z_beam": ZBeam}[s.shape]
     return cls(s.width, s.thickness, s.height, s.web_thickness)
 
@@ -184,30 +215,6 @@ def build_beam(inp: BeamAnalysisInputs) -> Beam:
                charts=lambda inp, res: _charts.beam_charts(inp, res, build_section(inp.section)))
 def beam_analysis_tool(inp: BeamAnalysisInputs) -> BeamAnalysisResult:
     return analyze_beam(build_beam(inp), theory=inp.theory, n_elem=inp.n_elem)
-
-
-# ---------------- drawn thin-walled sections (shear flow, torsion) ----------------
-
-class NodeInput(BaseModel):
-    x2: float = Input(0.0, "m", "x2 (horizontal, right +)")
-    x3: float = Input(0.0, "m", "x3 (vertical, down +)")
-
-
-class WallInput(BaseModel):
-    i: int = Input(0, "", "Start node i (s runs i → j)", ge=0)
-    j: int = Input(1, "", "End node j", ge=0)
-    h: float = Input(0.002, "m", "Wall thickness h", gt=0)
-    G: float = Input(81e9, "Pa", "Shear modulus G", gt=0)
-
-
-def _channel_nodes() -> list[NodeInput]:
-    # Channel: 100 mm web, 50 mm flanges opening to +x2 (x3 points down)
-    return [NodeInput(x2=0.05, x3=0.0), NodeInput(x2=0.0, x3=0.0), NodeInput(x2=0.0, x3=0.1),
-            NodeInput(x2=0.05, x3=0.1)]
-
-
-def _channel_walls() -> list[WallInput]:
-    return [WallInput(i=0, j=1), WallInput(i=1, j=2), WallInput(i=2, j=3)]
 
 
 # ---------------- torsion ----------------

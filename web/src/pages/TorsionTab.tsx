@@ -59,7 +59,7 @@ export function TorsionTab({ state, update, response, units, onEditSection, onEd
   const perLength = torquePerLengthConv(units);
   const force = forceNConv(units);
   const small = smallLength(units);
-  const err = torsionError(t, state.shear, state.section.shape);
+  const err = torsionError(t, state.shear, state.section.shape, state.section);
   const loadErr = torqueLoadErrors(t);
   const drawn = t.section_source === "drawn";
   const cells = drawnCellCount(state.shear);

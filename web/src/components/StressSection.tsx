@@ -1,7 +1,8 @@
 // Bending-stress view of a cross-section: the outline shaded by stress (red tension, blue compression,
 // clear at the neutral axis) beside the linear stress block σ(y) from the bottom to the top fibre.
 import { useId } from "react";
-import { fitSection, polygonPath, type Point } from "../lib/structural";
+import { fitSection, type Point } from "../lib/structural";
+import { SectionFill } from "./SectionFill";
 import type { ChartSpec } from "../lib/types";
 
 type Props = {
@@ -31,7 +32,6 @@ export function StressSection({ chart, cTop, cBottom, sigmaTop, sigmaBottom, str
   if (!outer.length || !Number.isFinite(cTop) || !Number.isFinite(cBottom) || !Number.isFinite(sigmaTop) || !Number.isFinite(sigmaBottom)) return null;
 
   const { map, bounds } = fitSection([...outer, ...holes], SEC_W, H, 44);
-  const d = [...outer, ...holes].map((poly) => polygonPath(poly.map(map))).join(" ");
   const yTop = map([bounds.minX, bounds.maxY])[1];
   const yBot = map([bounds.minX, bounds.minY])[1];
   const yNa = map([bounds.minX, bounds.minY + cBottom])[1]; // neutral axis = centroid height
@@ -67,7 +67,8 @@ export function StressSection({ chart, cTop, cBottom, sigmaTop, sigmaBottom, str
           </linearGradient>
         </defs>
 
-        <path d={d} fillRule="evenodd" fill={`url(#g${gid})`} stroke="currentColor" strokeOpacity={0.7} strokeWidth={1.6} />
+        <SectionFill outer={outer.map((p) => p.map(map))} holes={holes.map((p) => p.map(map))} maskId={`m${gid}`} box={[SEC_W, H]}
+          fill={`url(#g${gid})`} stroke="currentColor" strokeOpacity={0.7} strokeWidth={1.6} />
 
         {/* stress block */}
         <g>

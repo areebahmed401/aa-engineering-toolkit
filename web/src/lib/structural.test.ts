@@ -4,7 +4,7 @@ import {
   fbdLayout, fitSection, flowDirection, flowLabelCandidates, flowPoint, flowRegions, flowScale, fromToolInputs, hasWall, hatchLines, leftNormal,
   loadErrors, makeView, maxAbs, mergeState, momentArc, moveNode, neutralAxis, nextFreeWall, nodeNear, outerNormal, parseShearResult, parseTorsionResult, SECTION_TOOL, sectionInputs,
   seriesValues, shapeMeta, SHEAR_PRESETS, SHEAR_TOOL, shearError, shearInputs, shearPreset, snapPoint, snapTo, stateDiff, stressAt,
-  TORSION_TOOL, torqueLoadErrors, torsionError, torsionInputs, wallArrows, wallNear, wallStrokePx, wallThicknessPx, type BeamValues, type FbdFormat, type ShearGeometry,
+  thinWalledGeometry, TORSION_TOOL, torqueLoadErrors, torsionError, torsionInputs, wallArrows, wallNear, wallStrokePx, wallThicknessPx, type BeamValues, type FbdFormat, type ShearGeometry,
 } from "./structural";
 import type { ToolSchema } from "./types";
 
@@ -605,5 +605,42 @@ describe("drawn polygon section and custom material", () => {
     expect(torsionError(t, defaults.shear, "custom")).toMatch(/Drawn section \(tab 5\)/);
     expect(torsionError({ ...t, section_source: "drawn" }, defaults.shear, "custom")).toBeNull();
     expect(torsionError(t, defaults.shear, "i_beam")).toBeNull();
+  });
+});
+
+describe("drawn walls section (shape thin_walled)", () => {
+  const channel = shearPreset("channel");
+  const defaults = defaultState({ shape: "i_beam", material: "Steel" }, { section: { shape: "i_beam" }, material: "Steel", ...beam() });
+  const walled = { ...defaults, section: { ...defaults.section, shape: "thin_walled", nodes: channel.nodes, walls: channel.walls } };
+
+  it("falls back to the channel and always sends nodes and walls for the drawn-walls shape", () => {
+    const bare = { ...defaults, section: { ...defaults.section, shape: "thin_walled" } };
+    expect(thinWalledGeometry(bare.section)).toEqual(channel);
+    expect(sectionInputs(bare)).toMatchObject({ shape: "thin_walled", nodes: channel.nodes, walls: channel.walls });
+    expect(beamInputs(walled).section).toMatchObject({ shape: "thin_walled", nodes: channel.nodes, walls: channel.walls });
+    expect(torsionInputs(walled).section).toMatchObject({ shape: "thin_walled", nodes: channel.nodes });
+    expect(sectionInputs(defaults)).not.toHaveProperty("nodes");
+  });
+
+  it("round-trips edited walls through the URL diff", () => {
+    const walls = channel.walls.map((w, k) => (k === 1 ? { ...w, h: 0.004 } : w));
+    const edited = { ...walled, section: { ...walled.section, walls } };
+    const diff = stateDiff(edited, defaults);
+    expect(diff).toMatchObject({ section: { shape: "thin_walled", walls } });
+    expect(mergeState(defaults, diff)).toEqual(edited);
+  });
+
+  it("blocks sections without a wall, with bad indices or disconnected", () => {
+    expect(customSectionError(walled.section)).toBeNull();
+    expect(customSectionError({ ...walled.section, walls: [] })).toMatch(/at least one wall/);
+    expect(customSectionError({ ...walled.section, walls: [{ i: 0, j: 9, h: 0.002, G: 81e9 }] })).toMatch(/out of range/);
+    expect(customSectionError({ ...walled.section, walls: [{ ...channel.walls[0], h: 0 }] })).toMatch(/thickness/);
+  });
+
+  it("lets the torsion tab use the drawn walls from the library source", () => {
+    const t = defaults.torsion;
+    expect(torsionError(t, undefined, "thin_walled", walled.section)).toBeNull();
+    expect(torsionError(t, undefined, "thin_walled", { ...walled.section, walls: [] })).toMatch(/^Drawn walls \(tab 1\)/);
+    expect(torsionError(t, undefined, "custom")).toMatch(/drawn polygon/);
   });
 });

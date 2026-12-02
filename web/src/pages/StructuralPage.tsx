@@ -10,6 +10,7 @@ import { FbdDiagram } from "../components/FbdDiagram";
 import { NumberInput, type Conversion } from "../components/NumberInput";
 import { PolePlanEditor } from "../components/PolePlanEditor";
 import { PolygonEditor } from "../components/PolygonEditor";
+import { ShearFlowEditor } from "../components/ShearFlowEditor";
 import { PolePlanPanel } from "../components/PolePlanPanel";
 import { SectionDrawing } from "../components/SectionDrawing";
 import { StressSection } from "../components/StressSection";
@@ -24,7 +25,7 @@ import { hasMembers, parsePoleResult, poleReportExtra } from "../lib/polplan";
 import { defaultValues, fieldsFromSchema } from "../lib/schema";
 import {
   BEAM_TOOL, beamInputs, CUSTOM_MATERIAL, customLoops, customSectionError, defaultState, determinacy, fromToolInputs, LOAD_UNITS, loadCustomMaterial, loadErrors, mergeState,
-  SECTION_TOOL, POLE_TOOL, polesInputs, saveCustomMaterial, sectionInputs, shapeMeta, shearError, shearInputs, SHEAR_TOOL, stateDiff, stressAt, SUPPORTS, TORSION_TOOL, torsionError,
+  SECTION_TOOL, POLE_TOOL, polesInputs, saveCustomMaterial, sectionInputs, shapeMeta, shearError, shearInputs, SHEAR_TOOL, stateDiff, stressAt, SUPPORTS, thinWalledGeometry, TORSION_TOOL, torsionError,
   torsionInputs, type BeamValues, type CustomMaterial, type FbdFormat, type Load, type LoadKind, type Reactions, type StructuralState, type SupportKind,
 } from "../lib/structural";
 import type { ResultField, RunError, RunResponse } from "../lib/types";
@@ -145,7 +146,7 @@ export function StructuralPage() {
       return determinacy(state.beam.left_support, state.beam.right_support).status === "mechanism"
         || Object.keys(loadErrors(state.beam)).length > 0 || !(state.beam.length > 0) || customSectionError(state.section) !== null;
     }
-    if (tab === "torsion") return torsionError(state.torsion, state.shear, state.section.shape) !== null;
+    if (tab === "torsion") return torsionError(state.torsion, state.shear, state.section.shape, state.section) !== null;
     if (tab === "poles") return !hasMembers(state.poles);
     if (tab === "shear") return shearError(state.shear) !== null;
     return customSectionError(state.section) !== null;
@@ -300,6 +301,7 @@ const SHAPE_ICONS: Record<string, string> = {
   z_beam: "M5 3h8.5v15H19v3h-8.5V6H5z",
   l_beam: "M6 3h3.5v14.5H19V21H6z",
   custom: "M4 17l3-11 8-3 5 9-4 8z M10 11l5-2 1 4-4 2z",
+  thin_walled: "M18 4h-8v16h8v-2.2h-5.8V6.2H18z",
   profile: "M5 3h14v2.5h-5.75v13H19V21H5v-2.5h5.75v-13H5z",
 };
 
@@ -364,6 +366,7 @@ function SectionTab({ state, update, meta, profiles, metals, response, units }: 
         </div>
         <p className="mt-4 text-xs text-muted">
           {shape === "custom" ? "Draw the outline (and holes) below; coordinates are measured from your own origin, z to the right and y up."
+            : shape === "thin_walled" ? "Draw the walls' mid-lines below and type each wall's thickness h; the material's G is used. Axes: x₂ right, x₃ down."
             : "Only the dimensions this shape uses are shown. Bending about the horizontal axis is the strong axis (Iyy)."}
         </p>
       </Card>
@@ -372,6 +375,20 @@ function SectionTab({ state, update, meta, profiles, metals, response, units }: 
         <Card title="Draw the section">
           <PolygonEditor value={customLoops(state.section)} lengthConv={small} snapChoices={units === "SI" ? SNAP_SI : SNAP_IMPERIAL}
             onChange={(v) => update((st) => ({ section: { ...st.section, points: v.points, holes: v.holes } }))} />
+        </Card>
+      )}
+
+      {shape === "thin_walled" && (
+        <Card title="Draw the walls" aside={
+          <button type="button" className="btn-ghost px-2 py-1 text-xs" data-testid="walls-copy-shear"
+            onClick={() => update((st) => ({ section: { ...st.section, nodes: st.shear.nodes, walls: st.shear.walls } }))}>
+            Copy from Shear-flow tab
+          </button>
+        }>
+          <ShearFlowEditor
+            value={thinWalledGeometry(state.section)} onChange={(g) => update((st) => ({ section: { ...st.section, nodes: g.nodes, walls: g.walls } }))}
+            centroid={null} lengthConv={small} modulusConv={modulusConv(units)}
+            snapChoices={units === "SI" ? SNAP_SI : SNAP_IMPERIAL} error={customErr} hideG />
         </Card>
       )}
       </div>

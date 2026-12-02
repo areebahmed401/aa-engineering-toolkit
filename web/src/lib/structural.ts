@@ -109,8 +109,18 @@ export function loopError(pts: Pt[], k: number): string | null {
   return pts.length < 3 ? `${loopName(k)} needs at least 3 points (has ${pts.length}).` : null;
 }
 
-/** First loop with fewer than 3 points; null for other shapes. */
+/** Nodes and walls of a "thin_walled" section object (the Python channel where they are missing). */
+export function thinWalledGeometry(section: SectionValues): ShearGeometry {
+  const fallback = shearPreset("channel");
+  return {
+    nodes: Array.isArray(section.nodes) ? (section.nodes as ShearNode[]) : fallback.nodes,
+    walls: Array.isArray(section.walls) ? (section.walls as ShearWall[]) : fallback.walls,
+  };
+}
+
+/** Message for a drawn polygon with a loop under 3 points or drawn walls that are not a valid section; null otherwise. */
 export function customSectionError(section: SectionValues): string | null {
+  if (section.shape === "thin_walled") return shearError(thinWalledGeometry(section));
   if (section.shape !== "custom") return null;
   for (const [k, l] of loopsOf(customLoops(section)).entries()) {
     const e = loopError(l, k);
@@ -124,8 +134,9 @@ function materialInputs(s: StructuralState): Record<string, unknown> {
   return { material: s.material, ...(s.material === CUSTOM_MATERIAL ? { custom_material: s.customMaterial } : {}) };
 }
 
-/** Section object for the tools; the drawn polygon always carries its outline and holes. */
+/** Section object for the tools; the drawn polygon always carries its outline and holes, drawn walls their nodes and walls. */
 function sectionObject(s: StructuralState): SectionValues {
+  if (s.section.shape === "thin_walled") return { ...s.section, ...thinWalledGeometry(s.section) };
   return s.section.shape === "custom" ? { ...s.section, ...customLoops(s.section) } : s.section;
 }
 
@@ -314,7 +325,7 @@ export function drawnCellCount(g: ShearGeometry): number {
 }
 
 /** Client-side checks before calling structural.torsion (Python repeats them): returns an error message or null. */
-export function torsionError(t: TorsionValues, shear?: ShearGeometry, sectionShape?: string): string | null {
+export function torsionError(t: TorsionValues, shear?: ShearGeometry, sectionShape?: string, section?: SectionValues): string | null {
   if (!(t.length > 0)) return "Length must be positive";
   if (!(t.position >= 0) || t.position > t.length) return "Position must be within the length";
   if (t.left_support === "free" && t.right_support === "free") return "At least one end must be supported (fixed or fork)";
@@ -326,6 +337,10 @@ export function torsionError(t: TorsionValues, shear?: ShearGeometry, sectionSha
   }
   if (t.section_source === "library" && sectionShape === "custom") {
     return 'A drawn polygon (tab 1) has no torsion solution: choose "Drawn section (tab 5)" as the section source.';
+  }
+  if (t.section_source === "library" && sectionShape === "thin_walled" && section) {
+    const e = customSectionError(section);
+    if (e) return `Drawn walls (tab 1): ${e}`;
   }
   return null;
 }
