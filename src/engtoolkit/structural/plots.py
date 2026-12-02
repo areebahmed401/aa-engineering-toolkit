@@ -91,7 +91,8 @@ def section_plot(section, title: str | None = None):
     shape = section.outline()
     with styled():
         fig, ax = new_figure(figsize=(4.5, 4.5))
-        ax.add_patch(patches.Polygon(shape["outer"], closed=True, facecolor="#FCEBB0", edgecolor="#9A7400", lw=1.5))
+        for part in [shape["outer"], *shape.get("parts", [])]:  # drawn walls: one strip per part
+            ax.add_patch(patches.Polygon(part, closed=True, facecolor="#FCEBB0", edgecolor="#9A7400", lw=1.5))
         for hole in shape["holes"]:
             ax.add_patch(patches.Polygon(hole, closed=True, facecolor="white", edgecolor="#9A7400", lw=1.5))
         ax.plot(section.CoG_z, section.CoG_y, "o", color="#0F172A", label="Centroid")

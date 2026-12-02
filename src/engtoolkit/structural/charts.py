@@ -10,7 +10,9 @@ PRIMARY, ACCENT, ORANGE, BLUE = "#E0A800", "#2A9D8F", "#C8632B", "#3D7EA6"
 
 def section_charts(section, res=None) -> list[Chart]:
     outline = section.outline()
-    shapes = [Shape(outline["outer"])] + [Shape(h, hole=True) for h in outline["holes"]]
+    # Extra solid "parts" (drawn walls: one strip each, may overlap) are drawn like the outer outline
+    shapes = [Shape(p) for p in [outline["outer"], *outline.get("parts", [])]] + \
+        [Shape(h, hole=True) for h in outline["holes"]]
     return [Chart("section", "Cross-section", "z", "m", "y", "m", equal_aspect=True, shapes=shapes, series=[
         Series("Centroid", [section.CoG_z], [section.CoG_y], mode="markers", color="#0F172A"),
         Series("Shear centre", [section.CoS_z], [section.CoS_y], mode="markers", color=ORANGE),

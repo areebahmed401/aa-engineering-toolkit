@@ -15,14 +15,17 @@ export type EditorLoad = { show: boolean; a2: number; a3: number };
 type Props = {
   value: ShearGeometry;
   onChange: (g: ShearGeometry) => void;
-  load: EditorLoad;
-  onPlaceLoad: (a2: number, a3: number) => void;
+  /** Load marker and "Place load" mode; both omitted where the section has no load (drawn walls of the section tab). */
+  load?: EditorLoad;
+  onPlaceLoad?: (a2: number, a3: number) => void;
   /** Centroid of the last result, for the x2 / x3 axes. */
   centroid: Point | null;
   lengthConv: Conversion;
   modulusConv: Conversion;
   snapChoices: number[]; // m
   error: string | null;
+  /** Hide the wall shear modulus G (the section tab uses the material's G). */
+  hideG?: boolean;
 };
 
 type Mode = "select" | "wall" | "delete" | "load";
@@ -74,7 +77,8 @@ function Cell({ value, conv, onChange, label, testId, integer }: {
 
 const IDENTITY: Conversion = { unit: "", toSI: (v) => v, fromSI: (v) => v };
 
-export function ShearFlowEditor({ value, onChange, load, onPlaceLoad, centroid, lengthConv, modulusConv, snapChoices, error }: Props) {
+export function ShearFlowEditor({ value, onChange, load, onPlaceLoad, centroid, lengthConv, modulusConv, snapChoices, error, hideG }: Props) {
+  const modes = onPlaceLoad ? MODES : MODES.filter((m) => m.id !== "load");
   const [mode, setMode] = useState<Mode>("select");
   const [chain, setChain] = useState<number | null>(null);
   const [hover, setHover] = useState<Point | null>(null);
@@ -88,7 +92,7 @@ export function ShearFlowEditor({ value, onChange, load, onPlaceLoad, centroid, 
 
   // view: all geometry plus room around it to click into
   const pts: Point[] = [...value.nodes.map((n): Point => [n.x2, n.x3])];
-  if (load.show) pts.push([load.a2, load.a3]);
+  if (load?.show) pts.push([load.a2, load.a3]);
   if (centroid) pts.push(centroid);
   const xs = pts.map((p) => p[0]);
   const ys = pts.map((p) => p[1]);
@@ -154,7 +158,7 @@ export function ShearFlowEditor({ value, onChange, load, onPlaceLoad, centroid, 
         if (w >= 0) onChange(deleteWall(value, w));
       }
     } else {
-      onPlaceLoad(snapped[0], snapped[1]);
+      onPlaceLoad?.(snapped[0], snapped[1]);
     }
   };
 
@@ -196,7 +200,7 @@ export function ShearFlowEditor({ value, onChange, load, onPlaceLoad, centroid, 
     <div className="space-y-3">
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-wrap gap-1" role="group" aria-label="Drawing mode">
-          {MODES.map(({ id, label, icon: Icon }) => (
+          {modes.map(({ id, label, icon: Icon }) => (
             <button key={id} type="button" aria-pressed={mode === id} data-testid={`shear-mode-${id}`}
               className={cn("inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition",
                 mode === id ? "border-primary bg-primary text-on-primary" : "border-border text-muted hover:text-ink")}
@@ -275,7 +279,7 @@ export function ShearFlowEditor({ value, onChange, load, onPlaceLoad, centroid, 
             </g>
           )}
 
-          {load.show && (
+          {load?.show && (
             <g className="text-primary-ink" data-testid="shear-load-point">
               <line x1={px([load.a2, load.a3])[0] - 7} y1={px([load.a2, load.a3])[1]} x2={px([load.a2, load.a3])[0] + 7} y2={px([load.a2, load.a3])[1]} stroke="currentColor" strokeWidth={2} />
               <line x1={px([load.a2, load.a3])[0]} y1={px([load.a2, load.a3])[1] - 7} x2={px([load.a2, load.a3])[0]} y2={px([load.a2, load.a3])[1] + 7} stroke="currentColor" strokeWidth={2} />
@@ -356,7 +360,7 @@ export function ShearFlowEditor({ value, onChange, load, onPlaceLoad, centroid, 
               <thead className="sticky top-0 bg-surface text-left text-muted">
                 <tr>
                   <th className="px-2 py-1 font-medium">#</th><th className="px-1 py-1 font-medium">i</th><th className="px-1 py-1 font-medium">j</th>
-                  <th className="px-1 py-1 font-medium">h [{lengthConv.unit}]</th><th className="px-1 py-1 font-medium">G [{modulusConv.unit}]</th><th />
+                  <th className="px-1 py-1 font-medium">h [{lengthConv.unit}]</th>{!hideG && <th className="px-1 py-1 font-medium">G [{modulusConv.unit}]</th>}<th />
                 </tr>
               </thead>
               <tbody>
@@ -366,7 +370,7 @@ export function ShearFlowEditor({ value, onChange, load, onPlaceLoad, centroid, 
                     <td className="px-1 py-1"><Cell value={w.i} conv={IDENTITY} integer label={`Wall ${k} start node i`} testId={`shear-wall-${k}-i`} onChange={(v) => setWall(k, { i: v })} /></td>
                     <td className="px-1 py-1"><Cell value={w.j} conv={IDENTITY} integer label={`Wall ${k} end node j`} testId={`shear-wall-${k}-j`} onChange={(v) => setWall(k, { j: v })} /></td>
                     <td className="px-1 py-1"><Cell value={w.h} conv={lengthConv} label={`Wall ${k} thickness h`} testId={`shear-wall-${k}-h`} onChange={(v) => { setLastH(v); setWall(k, { h: v }); }} /></td>
-                    <td className="px-1 py-1"><Cell value={w.G} conv={modulusConv} label={`Wall ${k} shear modulus G`} testId={`shear-wall-${k}-G`} onChange={(v) => setWall(k, { G: v })} /></td>
+                    {!hideG && <td className="px-1 py-1"><Cell value={w.G} conv={modulusConv} label={`Wall ${k} shear modulus G`} testId={`shear-wall-${k}-G`} onChange={(v) => setWall(k, { G: v })} /></td>}
                     <td className="px-1 py-1 text-right">
                       <button type="button" className="rounded p-1 text-muted hover:text-fail" aria-label={`Delete wall ${k}`} onClick={() => onChange(deleteWall(value, k))}>
                         <Trash2 className="h-3.5 w-3.5" />
@@ -377,7 +381,9 @@ export function ShearFlowEditor({ value, onChange, load, onPlaceLoad, centroid, 
               </tbody>
             </table>
           </div>
-          <p className="mt-1 text-[11px] text-muted">New walls use the last thickness h and G = {formatNumber(SHEAR_G / 1e9)} GPa.</p>
+          <p className="mt-1 text-[11px] text-muted">
+            {hideG ? "New walls use the last thickness h; the material's shear modulus applies." : `New walls use the last thickness h and G = ${formatNumber(SHEAR_G / 1e9)} GPa.`}
+          </p>
         </div>
       </div>
     </div>

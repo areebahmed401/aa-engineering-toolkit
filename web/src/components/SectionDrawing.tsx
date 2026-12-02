@@ -1,6 +1,7 @@
 // Cross-section drawn from the Python outline() polygons (the "section" chart), with
 // centroid / shear-centre markers and overall dimension lines.
-import { fitSection, polygonPath, type Point } from "../lib/structural";
+import { fitSection, type Point } from "../lib/structural";
+import { SectionFill } from "./SectionFill";
 import type { ChartSpec } from "../lib/types";
 
 type Props = { chart: ChartSpec; length: (m: number) => string; dims?: { label: string; value: string }[] };
@@ -20,7 +21,6 @@ export function SectionDrawing({ chart, length, dims = [] }: Props) {
   // markers can lie outside the section (channel shear centre), so they count when fitting
   const { map } = fitSection([...outer, ...holes, markers.filter((p): p is Point => p !== null)], W, H, 58);
   const bounds = fitSection([...outer, ...holes], W, H, 58).bounds;
-  const d = [...outer, ...holes].map((poly) => polygonPath(poly.map(map))).join(" ");
   const [cog, cos] = markers.map((p) => (p ? map(p) : null));
   const [l, b] = map([bounds.minX, bounds.minY]);
   const [r, t] = map([bounds.maxX, bounds.maxY]);
@@ -29,7 +29,8 @@ export function SectionDrawing({ chart, length, dims = [] }: Props) {
   return (
     <div className="space-y-2">
       <svg viewBox={`0 0 ${W} ${H}`} className="mx-auto h-auto w-full max-w-md text-ink" role="img" aria-label="Cross-section" data-testid="section-drawing">
-        <path d={d} fillRule="evenodd" className="fill-primary/20 stroke-primary" strokeWidth={1.8} />
+        <SectionFill outer={outer.map((p) => p.map(map))} holes={holes.map((p) => p.map(map))} maskId="section-drawing-mask" box={[W, H]}
+          className="fill-primary/20 stroke-primary" strokeWidth={1.8} />
 
         {/* width (below) and height (right) dimension lines */}
         <g className="text-muted" stroke="currentColor" strokeWidth={1} fontSize={12}>
