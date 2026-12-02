@@ -26,8 +26,8 @@ export function EngineProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     // schema and choices are static files, so forms render before Python has loaded
-    fetch(`${BASE}py/schema.json`).then((r) => r.json()).then(setSchema).catch(() => setSchema(null));
-    fetch(`${BASE}py/choices.json`).then((r) => r.json()).then(setChoices).catch(() => setChoices(null));
+    fetch(`${BASE}py/schema.json`, { cache: "no-cache" }).then((r) => r.json()).then(setSchema).catch(() => setSchema(null));
+    fetch(`${BASE}py/choices.json`, { cache: "no-cache" }).then((r) => r.json()).then(setChoices).catch(() => setChoices(null));
 
     const worker = new Worker(new URL("../worker/pyodide.worker.ts", import.meta.url), { type: "module" });
     const api = Comlink.wrap<EngineApi>(worker);
