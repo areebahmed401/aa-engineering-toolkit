@@ -17,7 +17,7 @@ test.afterAll(async () => page.close());
 test("old tool links open the structural page", async () => {
   await page.goto("./#/tool/structural.beam_analysis");
   await expect(page).toHaveURL(/#\/structural\?tab=beam/);
-  await expect(page.getByRole("heading", { level: 1, name: "Beam analysis" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Loading" })).toBeVisible();
 });
 
 test("section designer shows only the chosen shape's dimensions and draws it", async () => {
@@ -41,10 +41,12 @@ test("section designer shows only the chosen shape's dimensions and draws it", a
 });
 
 test("propped cantilever with a central point load: reactions 11P/16 and 5P/16", async () => {
-  await page.goto("./#/structural?tab=beam");
+  await page.goto("./#/structural?tab=section");
+  await page.getByTestId("field-length").fill("4"); // the span is set in tab 1 · Beam design
+  await page.getByTestId("tab-beam").click();
+  await expect(page.getByTestId("loading-length")).toContainText("4 m");
   await page.getByTestId("left_support-fixed").click();
   await page.getByTestId("right_support-pinned").click();
-  await page.getByTestId("field-length").fill("4");
   await page.getByTestId("load-0-kind").selectOption("point");
   await page.getByTestId("load-0-value").fill("16"); // P = 16 kN
   await page.getByTestId("load-0-x").fill("2"); // L / 2
@@ -165,11 +167,12 @@ test("torsion with the section drawn in tab 5 (open channel) runs without error"
 
 test("beam tab shows bending stress across the section; cantilever hogs (top in tension at the wall)", async () => {
   await page.goto("./#/"); // unmount the page so the torsion test's inputs do not carry over
-  await page.goto("./#/structural?tab=beam");
+  await page.goto("./#/structural?tab=section");
+  await page.getByTestId("field-length").fill("4");
+  await page.getByTestId("tab-beam").click();
   await page.getByTestId("left_support-fixed").click();
   await page.getByTestId("right_support-free").click();
   await page.getByTestId("load-0-kind").selectOption("point");
-  await page.getByTestId("field-length").fill("4");
   await page.getByTestId("load-0-value").fill("10");
   await page.getByTestId("load-0-x").fill("4"); // tip load
   await page.getByTestId("calculate").click();

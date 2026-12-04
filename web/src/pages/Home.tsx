@@ -5,6 +5,7 @@ import { LogoMark } from "../components/Logo";
 import { Badge, cn, SECTION_META, Spinner } from "../components/ui";
 import { BRAND_GOLD } from "../lib/brandColors";
 import { useEngine } from "../lib/engine";
+import { HIDDEN_TOOLS } from "../lib/nav";
 
 export function Home() {
   const { schema } = useEngine();
@@ -27,7 +28,7 @@ export function Home() {
               Every tool is validated against a cited textbook or standard.
             </p>
             <div className="flex flex-wrap items-center gap-2">
-              <Badge>{schema.tools.length} tools</Badge>
+              <Badge>{schema.tools.filter((t) => !HIDDEN_TOOLS.has(t.id)).length} tools</Badge>
               <Badge>{sectionCount} disciplines</Badge>
               <EngineStatus />
             </div>
@@ -39,7 +40,7 @@ export function Home() {
         {Object.entries(schema.sections).map(([id, name]) => {
           const meta = SECTION_META[id];
           const Icon = meta.icon;
-          const tools = schema.tools.filter((t) => t.section === id);
+          const tools = schema.tools.filter((t) => t.section === id && !HIDDEN_TOOLS.has(t.id));
           const soon = tools.length === 0;
           return (
             <div key={id} id={id} className={cn("card relative flex flex-col overflow-hidden p-5 pt-6", soon && "opacity-80")}>

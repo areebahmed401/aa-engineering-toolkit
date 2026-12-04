@@ -63,6 +63,22 @@ async function runWithAutoload(code: string): Promise<any> {
   throw new Error("Could not load the packages this tool needs");
 }
 
+let queue: Promise<unknown> = Promise.resolve();
+
+async function runOne(toolId: string, inputs: Record<string, unknown>): Promise<RunResponse> {
+  if (!ready) return { ok: false, error: { kind: "engine", message: "Python is not loaded yet" } };
+  await ready;
+  try {
+    py!.globals.set("__aa_tool", toolId);
+    py!.globals.set("__aa_inputs", JSON.stringify(inputs));
+    // run through the auto-loader so lazily imported packages are fetched on first use
+    const out = await runWithAutoload("run_tool_json(__aa_tool, __aa_inputs)");
+    return JSON.parse(out as string) as RunResponse;
+  } catch (err) {
+    return { ok: false, error: { kind: "engine", message: String(err) } };
+  }
+}
+
 const api = {
   init(baseUrl: string, onProgress: Progress): Promise<string> {
     if (!ready) {
@@ -75,18 +91,11 @@ const api = {
     return ready;
   },
 
-  async run(toolId: string, inputs: Record<string, unknown>): Promise<RunResponse> {
-    if (!ready) return { ok: false, error: { kind: "engine", message: "Python is not loaded yet" } };
-    await ready;
-    try {
-      py!.globals.set("__aa_tool", toolId);
-      py!.globals.set("__aa_inputs", JSON.stringify(inputs));
-      // run through the auto-loader so lazily imported packages are fetched on first use
-      const out = await runWithAutoload("run_tool_json(__aa_tool, __aa_inputs)");
-      return JSON.parse(out as string) as RunResponse;
-    } catch (err) {
-      return { ok: false, error: { kind: "engine", message: String(err) } };
-    }
+  run(toolId: string, inputs: Record<string, unknown>): Promise<RunResponse> {
+    // one run at a time: concurrent runs (a page can run several tools at once) would overwrite each other's globals
+    const job = queue.then(() => runOne(toolId, inputs));
+    queue = job.catch(() => undefined);
+    return job;
   },
 };
 

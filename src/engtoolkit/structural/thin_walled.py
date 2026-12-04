@@ -54,6 +54,8 @@ class ShearFlowResult(Result):
     cells: list = rfield("", "Cells: node loop, walls, signs, A, t0, t_torque", default_factory=list, summary=False)
     steps: list = rfield("", "Formulary steps", default_factory=list, summary=False)
     walls: list = rfield("", "Per-wall plot data", default_factory=list, summary=False)
+    nodes_used: list = rfield("m", "Nodes analysed [x2, x3]", default_factory=list, summary=False)
+    walls_used: list = rfield("m", "Walls analysed [i, j, h]", default_factory=list, summary=False)
 
 
 def _wall_tuples(walls) -> list[tuple[int, int, float, float]]:
@@ -316,6 +318,8 @@ def shear_flow(nodes, walls, Q2: float = 0.0, Q3: float = 1000.0, Mt: float = 0.
                 "A": float(f[3]), "t0": float(t0[k]), "t_torque": float(tau_cell[k])}
                for k, f in enumerate(cells)],
         steps=steps, walls=wall_data,
+        nodes_used=[[float(a), float(b)] for a, b in P],
+        walls_used=[[int(i), int(j), float(hk)] for i, j, hk in zip(wi, wj, h)],
     )
 
 

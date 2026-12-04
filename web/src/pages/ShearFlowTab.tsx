@@ -1,16 +1,19 @@
 // Shear-flow tab of the structural page: draw a thin-walled section, see t(s) through it, the shear centre
-// and the formulary-style steps. All numbers come from the Python tool structural.shear_flow.
-import { useState, type ReactNode } from "react";
+// and the formulary-style steps; or take the section of the beam design at a position x, with Q3 from the Loading tab's
+// shear force there. All numbers come from the Python tools structural.shear_flow (and beam_analysis / beam_design).
+import { useEffect, useState, type ReactNode } from "react";
 import { NumberInput, type Conversion } from "../components/NumberInput";
 import { ShearFlowEditor } from "../components/ShearFlowEditor";
 import { ShearFlowPlot, type PlotLoad } from "../components/ShearFlowPlot";
 import { cn } from "../components/ui";
 import {
-  cleanNoise, maxAbs, parseShearResult, seriesValues, shearError, type FlowQuantity, type FlowSeries, type Point, type ShearResult,
+  BEAM_TOOL, beamInputs, beamShearQ3, cleanNoise, DESIGN_TOOL, designError, designInputs, determinacy, loadErrors, maxAbs, parseShearResult,
+  parseUsedModel, seriesValues, shearError, type FlowQuantity, type FlowSeries, type Point, type ShearResult, type ShearSource,
   type ShearValues, type StructuralState,
 } from "../lib/structural";
 import type { RunResponse } from "../lib/types";
 import { formatNumber, type UnitSystem } from "../lib/units";
+import { BeamSideView, SectionSketch, useToolRun } from "./BeamDesignControls";
 import { Card, ErrorBox, smallLength, stressConv, unitConv } from "./structuralShared";
 
 type Update = (patch: Partial<StructuralState> | ((s: StructuralState) => Partial<StructuralState>)) => void;
@@ -43,21 +46,49 @@ function Toggle<T extends string>({ label, value, options, onChange, testId }: {
   );
 }
 
-export function ShearFlowTab({ state, update, response, units }: {
-  state: StructuralState; update: Update; response: RunResponse | null; units: UnitSystem;
+const numList = (v: unknown): number[] => (Array.isArray(v) ? v.map((x) => (typeof x === "number" ? x : NaN)) : []);
+
+/** `beamResponse`: the Loading tab's structural.beam_analysis result for the current inputs, if the page has it. */
+export function ShearFlowTab({ state, update, response, units, beamResponse }: {
+  state: StructuralState; update: Update; response: RunResponse | null; units: UnitSystem; beamResponse: RunResponse | null;
 }) {
   const v = state.shear;
   const setShear = (p: Partial<ShearValues>) => update((s) => ({ shear: { ...s.shear, ...p } }));
   const [quantity, setQuantity] = useState<FlowQuantity>("t");
   const [view, setView] = useState<"result" | "steps">("result");
 
+  // section from the beam design at x; Q3 from the Loading tab's V(x) (Q3 = +V: see beamShearQ3)
+  const beamMode = v.source === "beam";
+  const L = state.beam.length;
+  const x = Math.min(Math.max(v.x, 0), L > 0 ? L : 0);
+  const geoErr = beamMode ? designError(state) : null;
+  const loadingOk = determinacy(state.beam.left_support, state.beam.right_support, state.beam.theory).status !== "mechanism"
+    && Object.keys(loadErrors(state.beam)).length === 0;
+  const wantBeam = beamMode && v.use_beam_shear && !geoErr && loadingOk;
+  const ownBeam = useToolRun(BEAM_TOOL, wantBeam && !beamResponse ? beamInputs(state) : null);
+  const beamRes = wantBeam ? (beamResponse ?? ownBeam) : null;
+  const beamFields = beamRes?.ok ? Object.fromEntries(beamRes.result.fields.map((f) => [f.name, f.value])) : null;
+  const vAtX = beamFields ? beamShearQ3(x, numList(beamFields.x_internal), numList(beamFields.shear)) : NaN;
+  const q3Beam = Number.isFinite(vAtX) ? Number(vAtX.toPrecision(6)) : NaN;
+  useEffect(() => {
+    if (wantBeam && Number.isFinite(q3Beam) && q3Beam !== v.Q3) setShear({ Q3: q3Beam });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantBeam, q3Beam]);
+  const sideRes = useToolRun(DESIGN_TOOL, beamMode && !geoErr ? designInputs(state) : null);
+
   const length = smallLength(units);
   const force = forceConv(units);
   const moment = momentConv(units);
   const flow = flowConv(units);
   const stress = stressConv(units);
-  const err = shearError(v);
+  const err = beamMode ? geoErr : shearError(v);
   const result = !err && response?.ok ? parseShearResult(response.result.fields) : null;
+  const used = beamMode && !err && response?.ok ? parseUsedModel(response.result.fields) : null;
+  const span = unitConv("m", units);
+  const sourceToggle = (
+    <Toggle<ShearSource> label="Section source" value={v.source} testId="shear-source" onChange={(s) => setShear({ source: s })}
+      options={[{ value: "drawn", label: "Drawn section" }, { value: "beam", label: "From beam design" }]} />
+  );
   const toolError = !err && response && !response.ok ? response.error.message : null;
   const plotConv = quantity === "t" ? flow : stress;
   const fmt = (x: number) => formatNumber(plotConv.fromSI(x), 3);
@@ -68,21 +99,62 @@ export function ShearFlowTab({ state, update, response, units }: {
   return (
     <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,6fr)_minmax(0,6fr)]">
       <div className="space-y-6">
-        <Card title="Thin-walled section (mid-lines)">
-          <ShearFlowEditor
-            value={{ nodes: v.nodes, walls: v.walls }} onChange={(g) => setShear(g)}
-            load={{ show: !v.load_at_shear_centre, a2: v.a2, a3: v.a3 }}
-            onPlaceLoad={(a2, a3) => setShear({ a2, a3, load_at_shear_centre: false })}
-            centroid={centroid} lengthConv={length} modulusConv={modulusConv(units)}
-            snapChoices={units === "SI" ? SNAP_SI : SNAP_IMPERIAL} error={err} />
-        </Card>
+        {beamMode ? (
+          <Card title="Section from the beam design" aside={sourceToggle}>
+            <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
+              <label className="block">
+                <span className="label">Position x along the beam</span>
+                <input type="range" className="w-full accent-primary" min={0} max={L > 0 ? L : 0} step={L / 400 || 1} value={x}
+                  data-testid="shear-x" aria-label="Position x along the beam" onChange={(e) => setShear({ x: Number(e.target.value) })} />
+              </label>
+              <NumberInput label="x" value={v.x} conv={span} min={0} testId="shear-x-value" onChange={(n) => setShear({ x: n ?? 0 })} />
+            </div>
+            <div className="mt-3"><BeamSideView response={sideRes} x={x} /></div>
+            {geoErr && <p className="mt-3 text-sm text-fail" data-testid="shear-beam-error">{geoErr} Edit the beam in tab 1.</p>}
+            {used && (
+              <div className="mt-3">
+                <p className="mb-1 text-center text-xs font-semibold text-muted">Thin-walled model at x = {formatNumber(span.fromSI(x), 4)} {span.unit} (mid-lines, x₂ right, x₃ down)</p>
+                <SectionSketch model={used} />
+              </div>
+            )}
+            <p className="mt-3 text-xs text-muted">The section of tab 1 at x, as thin walls (net of any opening there). Change the section, span and holes in tab 1.</p>
+          </Card>
+        ) : (
+          <Card title="Thin-walled section (mid-lines)" aside={sourceToggle}>
+            <ShearFlowEditor
+              value={{ nodes: v.nodes, walls: v.walls }} onChange={(g) => setShear(g)}
+              load={{ show: !v.load_at_shear_centre, a2: v.a2, a3: v.a3 }}
+              onPlaceLoad={(a2, a3) => setShear({ a2, a3, load_at_shear_centre: false })}
+              centroid={centroid} lengthConv={length} modulusConv={modulusConv(units)}
+              snapChoices={units === "SI" ? SNAP_SI : SNAP_IMPERIAL} error={err} />
+          </Card>
+        )}
 
         <Card title="Loads">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <NumberInput label="Shear force Q₂ (+x₂, right)" value={v.Q2} conv={force} testId="shear-Q2" onChange={(x) => setShear({ Q2: x ?? 0 })} />
-            <NumberInput label="Shear force Q₃ (+x₃, down)" value={v.Q3} conv={force} testId="shear-Q3" onChange={(x) => setShear({ Q3: x ?? 0 })} />
+            <fieldset disabled={beamMode && v.use_beam_shear} className="disabled:opacity-60">
+              <NumberInput label="Shear force Q₃ (+x₃, down)" value={v.Q3} conv={force} testId="shear-Q3" onChange={(n) => setShear({ Q3: n ?? 0 })} />
+            </fieldset>
             <NumberInput label="Torque Mₜ (x₂ → x₃)" value={v.Mt} conv={moment} testId="shear-Mt" onChange={(x) => setShear({ Mt: x ?? 0 })} />
           </div>
+          {beamMode && (
+            <div className="mt-3 text-sm">
+              <label className="flex items-center gap-2">
+                <input type="checkbox" className="accent-primary" checked={v.use_beam_shear} data-testid="shear-use-beam"
+                  onChange={(e) => setShear({ use_beam_shear: e.target.checked })} />
+                Use the beam's shear force V(x) from the Loading tab as Q₃
+              </label>
+              {v.use_beam_shear && (
+                <p className="mt-1 text-xs text-muted" data-testid="shear-beam-q3">
+                  {!loadingOk ? "The Loading tab has no valid result (fix its supports or loads); Q₃ keeps its last value."
+                    : beamRes && !beamRes.ok ? `Loading tab: ${beamRes.error.message}`
+                    : Number.isFinite(vAtX) ? `V(x = ${formatNumber(span.fromSI(x), 4)} ${span.unit}) = ${show(force, vAtX)} → Q₃ = V (V positive downward on the positive cut face, +x₃).`
+                    : "Waiting for the Loading tab's result…"}
+                </p>
+              )}
+            </div>
+          )}
           <label className="mt-3 flex items-center gap-2 text-sm">
             <input type="checkbox" className="accent-primary" checked={v.load_at_shear_centre} data-testid="shear-at-sc"
               onChange={(e) => setShear({ load_at_shear_centre: e.target.checked })} />

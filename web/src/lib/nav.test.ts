@@ -14,6 +14,7 @@ const tools = [
   tool("structural.pole_plan", "Pole plan (kinematic movability)", "Counting criterion and pole plan"),
   tool("structural.beam_analysis", "Beam analysis", "Deflection and moment"),
   tool("structural.section_properties", "Section properties", "Area and inertia"),
+  tool("structural.beam_design", "Beam design (section along the span)", "Side view"),
 ];
 
 describe("buildNav", () => {
@@ -33,11 +34,17 @@ describe("buildNav", () => {
     const g = buildNav(tools, "").structural.groups;
     expect(g).toHaveLength(1);
     expect(g[0].items.map((i) => [i.label, i.to])).toEqual([
-      ["1 · Section", "/structural?tab=section"],
-      ["2 · Beam", "/structural?tab=beam"],
+      ["1 · Beam design", "/structural?tab=section"],
+      ["2 · Loading", "/structural?tab=beam"],
       ["3 · Torsion", "/structural?tab=torsion"],
       ["4 · Pole plan", "/structural?tab=poles"],
     ]);
+  });
+
+  it("never lists hidden tools, not even in Other or a search", () => {
+    const labels = (q: string) => buildNav(tools, q).structural?.groups.flatMap((g) => g.items.map((i) => i.key)) ?? [];
+    expect(labels("")).not.toContain("structural.beam_design");
+    expect(labels("side view")).toEqual([]);
   });
 
   it("filters by name, description and tags, dropping empty groups and sections", () => {
@@ -48,9 +55,9 @@ describe("buildNav", () => {
   });
 
   it("matches structural links against their tool text", () => {
-    expect(buildNav(tools, "beam").structural.groups[0].items.map((i) => i.label)).toEqual(["2 · Beam"]);
+    expect(buildNav(tools, "beam").structural.groups[0].items.map((i) => i.label)).toEqual(["2 · Loading"]);
     expect(buildNav(tools, "warping").structural.groups[0].items.map((i) => i.label)).toEqual(["3 · Torsion"]);
-    expect(buildNav(tools, "inertia").structural.groups[0].items.map((i) => i.label)).toEqual(["1 · Section"]);
+    expect(buildNav(tools, "inertia").structural.groups[0].items.map((i) => i.label)).toEqual(["1 · Beam design"]);
     expect(buildNav(tools, "BEAM").structural.count).toBe(1);
   });
 });
