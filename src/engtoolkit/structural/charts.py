@@ -55,7 +55,7 @@ def beam_charts(inp, res, section=None, geometry=None) -> list[Chart]:
 def _elevation_chart(res) -> Chart:
     """Side view: segment outlines, web openings and the neutral axis (global elevation)."""
     shapes = [Shape(p) for p in res.elevation] + [Shape(h, hole=True) for h in res.holes_outline]
-    return Chart("elevation", "Side view", "x", "m", "y", "m", shapes=shapes, series=[
+    return Chart("elevation", "Side view", "x", "m", "y", "m", shapes=shapes, equal_aspect=True, series=[
         Series("Neutral axis", res.x_props, res.y_neutral_x, dash=True, color=BLUE)])
 
 

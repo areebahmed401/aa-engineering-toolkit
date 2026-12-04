@@ -52,7 +52,8 @@ export type HoleKind = "circle" | "rect";
 export type WebHole = { kind: HoleKind; x: number; y: number; diameter: number; length: number; height: number; count: number; spacing: number };
 /** Dimensions of one span section, laid over the main section (its shape, material and drawn walls always come from there). */
 export type SectionDims = Record<string, unknown>;
-export type SpanSegment = { x_start: number; x_end: number; tapered: boolean; start: SectionDims; end: SectionDims };
+/** `shape` absent = the main section's shape. */
+export type SpanSegment = { x_start: number; x_end: number; tapered: boolean; shape?: string; start: SectionDims; end: SectionDims };
 export type DesignMode = "taper" | "segments";
 /** Section along the span: off (`varies` false) = the main section everywhere; holes apply either way. */
 export type DesignValues = { varies: boolean; mode: DesignMode; taperEnd: SectionDims; segments: SpanSegment[]; holes: WebHole[] };
@@ -330,8 +331,9 @@ export function mergeState(defaults: StructuralState, partial: Record<string, un
   const p = partial as Partial<StructuralState> & { customMaterial?: unknown };
   // the removed drawn polygon (shape "custom") falls back to the default section; its points and holes are never kept
   const { points: _pts, holes: _holes, ...sec } = (hasRemovedShape(partial) ? {} : (p.section ?? {})) as SectionValues;
+  const folded = foldFirstSegment({ ...defaults.section, ...sec }, normalizeDesign(p.design, defaults.design));
   return {
-    section: { ...defaults.section, ...sec },
+    section: folded.section,
     material: typeof p.material === "string" ? p.material : defaults.material,
     // old links carry one "customMaterial": it becomes the entry "Custom"
     customMaterials: normalizeCustomMaterials(p.customMaterials)
@@ -340,7 +342,7 @@ export function mergeState(defaults: StructuralState, partial: Record<string, un
     torsion: mergeTorsion(defaults.torsion, p.torsion),
     poles: normalizeModel(p.poles) ?? defaults.poles,
     shear: { ...defaults.shear, ...(p.shear ?? {}) },
-    design: normalizeDesign(p.design, defaults.design),
+    design: folded.design,
   };
 }
 
@@ -1213,6 +1215,7 @@ export function normalizeDesign(v: unknown, defaults: DesignValues): DesignValue
   const segments = Array.isArray(v.segments)
     ? v.segments.filter(isObj).map((g) => ({
       x_start: finite(g.x_start, 0), x_end: finite(g.x_end, 0), tapered: g.tapered === true,
+      ...(typeof g.shape === "string" ? { shape: g.shape } : {}),
       start: isObj(g.start) ? g.start : {}, end: isObj(g.end) ? g.end : {},
     }))
     : defaults.segments;
@@ -1240,9 +1243,12 @@ export function sectionDims(section: SectionValues): SectionDims {
 }
 
 /** Main section with `dims` laid over it. */
-function withDims(main: SectionValues, dims: SectionDims): SectionValues {
-  return { ...main, ...sectionDims({ ...dims, shape: main.shape }) };
+function withDims(main: SectionValues, dims: SectionDims, shape: string = main.shape): SectionValues {
+  return { ...main, ...sectionDims({ ...dims, shape }), shape };
 }
+
+/** Shape of segment `g`: its own choice, or the main section's. */
+export const segmentShape = (g: SpanSegment, mainShape: string): string => g.shape ?? mainShape;
 
 /** Tapered (`varies continuously`) only when the user chose it and the shape can taper; otherwise segments. */
 export const designMode = (s: StructuralState): DesignMode => (s.design.mode === "taper" && canTaper(s.section.shape) ? "taper" : "segments");
@@ -1253,10 +1259,15 @@ export function spanSections(s: StructuralState): Record<string, unknown>[] {
   if (!d.varies) return [];
   const main = sectionObject(s);
   if (designMode(s) === "taper") return [{ x_start: 0, x_end: s.beam.length, start: main, end: withDims(main, d.taperEnd) }];
-  const taper = canTaper(main.shape);
-  return d.segments.map((g) => ({
-    x_start: g.x_start, x_end: g.x_end, start: withDims(main, g.start), end: g.tapered && taper ? withDims(main, g.end) : null,
-  }));
+  return d.segments.map((g, k) => {
+    // segment 1 is the main section itself; only its taper end is its own
+    if (k === 0) return { x_start: g.x_start, x_end: g.x_end, start: main, end: g.tapered && canTaper(main.shape) ? withDims(main, g.end) : null };
+    const shape = segmentShape(g, main.shape);
+    return {
+      x_start: g.x_start, x_end: g.x_end, start: withDims(main, g.start, shape),
+      end: g.tapered && canTaper(shape) ? withDims(main, g.end, shape) : null,
+    };
+  });
 }
 
 /** span_sections and web_holes, only when there are any (a constant beam without holes sends today's inputs). */
@@ -1299,6 +1310,48 @@ export function designError(s: StructuralState): string | null {
   const custom = customSectionError(s.section);
   if (custom) return custom;
   return s.design.varies && designMode(s) === "segments" ? segmentError(s.design.segments, s.beam.length) : null;
+}
+
+/** Segment 1 without its own shape and dimensions (they are the main section's). */
+function asMainSegment(g: SpanSegment): SpanSegment {
+  const { shape: _s, ...rest } = g;
+  return { ...rest, start: {} };
+}
+
+/**
+ * Segment 1 is the main section. Links from before that rule gave segment 1 its own shape and dimensions over the main
+ * section: when the segments are in use they become the main section (the beam stays the same), otherwise they are dropped.
+ */
+export function foldFirstSegment(section: SectionValues, design: DesignValues): { section: SectionValues; design: DesignValues } {
+  const [g0, ...rest] = design.segments;
+  if (!g0 || (g0.shape === undefined && !Object.keys(g0.start).length)) return { section, design };
+  const active = design.varies && (design.mode === "segments" || !canTaper(section.shape));
+  return {
+    section: active ? withDims(section, g0.start, segmentShape(g0, section.shape)) : section,
+    design: { ...design, segments: [asMainSegment(g0), ...rest] },
+  };
+}
+
+/**
+ * `n` (1 … 20) segments splitting 0 … L into equal lengths. Existing segments keep their shape, dimensions and taper by
+ * index; new ones copy the last (segment 1 = the main section: its copy gets `mainDims`).
+ */
+export function resizeSegments(segments: SpanSegment[], n: number, L: number, mainDims: SectionDims): SpanSegment[] {
+  const count = Math.min(20, Math.max(1, Math.round(Number.isFinite(n) ? n : 1)));
+  const at = (x: number) => Number(x.toPrecision(12));
+  const out: SpanSegment[] = [];
+  for (let k = 0; k < count; k++) {
+    let g = segments[k];
+    if (!g) {
+      const last = out[k - 1]; // undefined only for segment 1 of an empty list
+      g = !last ? { x_start: 0, x_end: 0, tapered: false, start: {}, end: {} }
+        : k - 1 === 0 ? { ...last, start: { ...mainDims }, end: last.tapered ? { ...mainDims, ...last.end } : { ...mainDims } }
+          : { ...last, start: { ...last.start }, end: { ...last.end } };
+    }
+    out.push({ ...g, x_start: at((L * k) / count), x_end: at((L * (k + 1)) / count) });
+  }
+  out[0] = asMainSegment(out[0]);
+  return out;
 }
 
 /** Segments with one more: the last one split at its middle (or one segment 0 … L when there are none). */
@@ -1348,4 +1401,108 @@ export function parseUsedModel(fields: { name: string; value: unknown }[]): Shea
   const walls = (f.walls_used as unknown[]).filter(Array.isArray)
     .map((w) => ({ i: numOr((w as unknown[])[0]), j: numOr((w as unknown[])[1]), h: numOr((w as unknown[])[2]), G: SHEAR_G }));
   return { nodes, walls };
+}
+
+// ---------------- presets: the beam design and its loading, saved in this browser ----------------
+
+/** State parts a preset holds: tab 1 (section, materials, design along the span) and tab 2 (span, supports, loads). */
+export const PRESET_PARTS = ["section", "material", "customMaterials", "beam", "design"] as const;
+export type PresetPart = (typeof PRESET_PARTS)[number];
+/** A named preset; `state` is stored as saved and normalised when it is loaded (see presetState). */
+export type BeamPreset = { name: string; state: Record<string, unknown> };
+
+const PRESETS_KEY = "aa-beam-presets";
+const PRESET_FILE_KIND = "aa-beam-presets";
+
+/** The preset parts of the state, as a plain copy. */
+export function presetOf(s: StructuralState): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(Object.fromEntries(PRESET_PARTS.map((k) => [k, s[k]]))));
+}
+
+const LOAD_KINDS: LoadKind[] = ["point", "udl", "moment"];
+
+/** Beam values of a stored preset with the wrong types dropped (they fall back to the defaults). */
+function cleanBeam(b: Record<string, unknown>): Partial<BeamValues> {
+  const out: Partial<BeamValues> = {};
+  if (typeof b.length === "number" && Number.isFinite(b.length)) out.length = b.length;
+  if (SUPPORTS.includes(b.left_support as SupportKind)) out.left_support = b.left_support as SupportKind;
+  if (SUPPORTS.includes(b.right_support as SupportKind)) out.right_support = b.right_support as SupportKind;
+  if (b.theory === "EB" || b.theory === "TB") out.theory = b.theory;
+  if (typeof b.n_elem === "number" && Number.isFinite(b.n_elem)) out.n_elem = Math.max(1, Math.round(b.n_elem));
+  if (Array.isArray(b.loads)) {
+    out.loads = b.loads.filter(isObj).filter((l) => LOAD_KINDS.includes(l.kind as LoadKind)).map((l) => ({
+      kind: l.kind as LoadKind, value: finite(l.value, 0), x: finite(l.x, 0),
+      x_end: typeof l.x_end === "number" && Number.isFinite(l.x_end) ? l.x_end : null,
+    }));
+  }
+  return out;
+}
+
+/** The state parts a stored preset sets, laid over the page defaults; anything malformed falls back to the defaults. */
+export function presetState(defaults: StructuralState, raw: unknown): Pick<StructuralState, PresetPart> {
+  const r = isObj(raw) ? raw : {};
+  const partial: Record<string, unknown> = {};
+  if (isObj(r.section) && typeof r.section.shape === "string") partial.section = r.section;
+  if (typeof r.material === "string") partial.material = r.material;
+  if (Array.isArray(r.customMaterials)) partial.customMaterials = r.customMaterials;
+  if (isObj(r.beam)) partial.beam = cleanBeam(r.beam);
+  if (isObj(r.design)) partial.design = r.design;
+  const m = mergeState(defaults, partial);
+  return { section: m.section, material: m.material, customMaterials: m.customMaterials, beam: m.beam, design: m.design };
+}
+
+/** Presets from stored or imported JSON (the export file or a bare list); entries without a name or state are skipped, a repeated name keeps the last. Null if it is not a preset list. */
+export function parsePresets(v: unknown): BeamPreset[] | null {
+  let data = v;
+  if (typeof v === "string") {
+    try {
+      data = JSON.parse(v);
+    } catch {
+      return null;
+    }
+  }
+  const list = isObj(data) && Array.isArray(data.presets) ? data.presets : Array.isArray(data) ? data : null;
+  if (!list) return null;
+  let out: BeamPreset[] = [];
+  for (const item of list) {
+    if (!isObj(item) || typeof item.name !== "string" || !item.name.trim() || !isObj(item.state)) continue;
+    out = upsertPreset(out, { name: item.name.trim(), state: item.state });
+  }
+  return out;
+}
+
+/** The export file (also the stored form). */
+export function serializePresets(list: BeamPreset[]): string {
+  return JSON.stringify({ kind: PRESET_FILE_KIND, version: 1, presets: list }, null, 2);
+}
+
+/** The list with `preset` added, or replacing the one of the same name in place. */
+export function upsertPreset(list: BeamPreset[], preset: BeamPreset): BeamPreset[] {
+  const i = list.findIndex((p) => p.name === preset.name);
+  return i < 0 ? [...list, preset] : list.map((p, j) => (j === i ? preset : p));
+}
+
+/** Imported presets merged into the list: an imported name replaces the existing one. */
+export function mergePresets(list: BeamPreset[], imported: BeamPreset[]): BeamPreset[] {
+  return imported.reduce(upsertPreset, list);
+}
+
+export const deletePreset = (list: BeamPreset[], name: string): BeamPreset[] => list.filter((p) => p.name !== name);
+
+/** Presets saved in this browser (empty when there are none or they cannot be read). */
+export function loadPresets(): BeamPreset[] {
+  try {
+    const raw = localStorage.getItem(PRESETS_KEY);
+    return raw ? (parsePresets(raw) ?? []) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePresets(list: BeamPreset[]): void {
+  try {
+    localStorage.setItem(PRESETS_KEY, serializePresets(list));
+  } catch {
+    /* private mode: just not remembered */
+  }
 }

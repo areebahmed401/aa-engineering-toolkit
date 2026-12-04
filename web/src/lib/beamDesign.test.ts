@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  addSegment, beamGeometry, beamInputs, beamShearQ3, defaultState, designError, designInputs, interpAt, mergeState, parseUsedModel,
-  removeSegment, segmentError, shearInputs, spanSections, stateDiff, type BeamValues, type SpanSegment, type StructuralState,
+  addSegment, beamGeometry, beamInputs, beamShearQ3, defaultState, deletePreset, designError, designInputs, interpAt, mergePresets, mergeState,
+  parsePresets, parseUsedModel, presetOf, presetState, removeSegment, resizeSegments, segmentError, serializePresets, shearInputs, spanSections,
+  stateDiff, upsertPreset, type BeamValues, type SpanSegment, type StructuralState,
 } from "./structural";
 
 const beam = (p: Partial<BeamValues> = {}): BeamValues => ({
@@ -42,16 +43,50 @@ describe("beam design: defaults and inputs", () => {
     expect(beamInputs(s).span_sections).toEqual(spanSections(s));
   });
 
-  it("builds segments over the main section; profiles and drawn walls never taper", () => {
+  it("gives each segment after the first its own shape; a shape that cannot taper is sent constant", () => {
+    const s = withDesign({ varies: true, mode: "segments", segments: [
+      seg(0, 1),
+      seg(1, 2, { shape: "rectangular_tube", tapered: true, start: { height: 0.3 }, end: { height: 0.2 } }),
+      seg(2, 4, { shape: "profile", tapered: true, start: { profile: "IPE 300" } }),
+    ] });
+    const [, a, b] = spanSections(s);
+    expect(a).toMatchObject({ start: { shape: "rectangular_tube", height: 0.3 }, end: { shape: "rectangular_tube", height: 0.2 } });
+    expect(b).toMatchObject({ start: { shape: "profile", profile: "IPE 300" }, end: null });
+    // the shape survives a shared link
+    const back = mergeState(defaults, JSON.parse(JSON.stringify(stateDiff(s, defaults))));
+    expect(back.design.segments.map((g) => g.shape)).toEqual([undefined, "rectangular_tube", "profile"]);
+  });
+
+  it("segment 1 is the main section, with its own taper end; profiles and drawn walls never taper", () => {
     const s = withDesign({ varies: true, mode: "segments", segments: [seg(0, 1, { tapered: true, start: { height: 0.3 }, end: { height: 0.2 } }), seg(1, 4)] });
     expect(spanSections(s)).toEqual([
-      { x_start: 0, x_end: 1, start: { ...defaults.section, height: 0.3 }, end: { ...defaults.section, height: 0.2 } },
+      { x_start: 0, x_end: 1, start: defaults.section, end: { ...defaults.section, height: 0.2 } },
       { x_start: 1, x_end: 4, start: defaults.section, end: null },
     ]);
+    // segment 1's shape is the main shape whatever the segment says
+    const own = withDesign({ varies: true, mode: "segments", segments: [seg(0, 4, { shape: "circle", start: { radius: 1 } })] });
+    expect(spanSections(own)[0].start).toEqual(defaults.section);
     const prof = { ...s, section: { shape: "profile", profile: "IPE 200" }, design: { ...s.design, mode: "taper" as const } };
     // taper is not possible for a profile: the segments are used, each constant
     expect(spanSections(prof).map((g) => g.end)).toEqual([null, null]);
     expect((spanSections(prof)[0].start as Record<string, unknown>).shape).toBe("profile");
+  });
+
+  it("old links whose segment 1 had its own section open with that section as the main section", () => {
+    const g0 = { x_start: 0, x_end: 2, tapered: true, shape: "rectangular_tube", start: { height: 0.3, width: 0.1, thickness: 0.005 }, end: { height: 0.2 } };
+    const old = { design: { varies: true, mode: "segments", segments: [g0, seg(2, 4)] } };
+    const s = mergeState(defaults, JSON.parse(JSON.stringify(old)));
+    expect(s.section).toMatchObject({ shape: "rectangular_tube", height: 0.3, width: 0.1, thickness: 0.005 });
+    expect(s.design.segments[0]).toEqual({ x_start: 0, x_end: 2, tapered: true, start: {}, end: { height: 0.2 } });
+    // the beam is the one the old link described
+    expect(spanSections(s)[0]).toMatchObject({ start: { shape: "rectangular_tube", height: 0.3 }, end: { shape: "rectangular_tube", height: 0.2 } });
+    // and it round-trips unchanged from now on
+    expect(mergeState(defaults, JSON.parse(JSON.stringify(stateDiff(s, defaults))))).toEqual(s);
+    // segments that are not in use only drop segment 1's own section; the main section stays
+    const off = mergeState(defaults, { design: { ...old.design, varies: false } });
+    expect(off.section).toEqual(defaults.section);
+    expect(off.design.segments[0].start).toEqual({});
+    expect(off.design.segments[0]).not.toHaveProperty("shape");
   });
 
   it("round-trips the design through the link, and old links open as before", () => {
@@ -90,6 +125,75 @@ describe("beam design: segment coverage", () => {
     const three = addSegment(two, 4, {});
     expect(removeSegment(three, 1).map((g) => [g.x_start, g.x_end])).toEqual([[0, 3], [3, 4]]);
     expect(removeSegment(three, 0).map((g) => [g.x_start, g.x_end])).toEqual([[0, 3], [3, 4]]);
+  });
+});
+
+describe("beam design: number of segments", () => {
+  it("splits 0 … L into n equal segments, keeping existing ones by index and copying the last for new ones", () => {
+    const main = { height: 0.2, width: 0.1 };
+    const one = resizeSegments([], 1, 4, main);
+    expect(one).toEqual([seg(0, 4)]);
+    const two = resizeSegments(one, 2, 4, main);
+    // a copy of segment 1 (the main section) gets the main dimensions
+    expect(two).toEqual([seg(0, 2), seg(2, 4, { start: main, end: main })]);
+    const shaped = two.map((g, k) => (k === 1 ? { ...g, shape: "rectangular_tube", tapered: true, start: { height: 0.3 }, end: { height: 0.1 } } : g));
+    const four = resizeSegments(shaped, 4, 4, main);
+    expect(four.map((g) => [g.x_start, g.x_end])).toEqual([[0, 1], [1, 2], [2, 3], [3, 4]]);
+    expect(four.slice(1).map((g) => g.shape)).toEqual(["rectangular_tube", "rectangular_tube", "rectangular_tube"]);
+    expect(four[3]).toMatchObject({ tapered: true, start: { height: 0.3 }, end: { height: 0.1 } });
+    expect(four[3].start).not.toBe(four[1].start); // copies, not shared objects
+    expect(segmentError(four, 4)).toBeNull();
+    const back = resizeSegments(four, 2, 4, main);
+    expect(back).toEqual([seg(0, 2), { ...shaped[1], x_start: 2, x_end: 4 }]);
+    // thirds stay exact enough to pass the coverage check
+    expect(segmentError(resizeSegments(one, 3, 1, main), 1)).toBeNull();
+  });
+
+  it("clamps n to 1 … 20 and makes segment 1 the main section", () => {
+    expect(resizeSegments([], 50, 4, {})).toHaveLength(20);
+    expect(resizeSegments([], 0, 4, {})).toHaveLength(1);
+    expect(resizeSegments([], Number.NaN, 4, {})).toHaveLength(1);
+    expect(resizeSegments([seg(0, 4, { shape: "circle", start: { radius: 1 } })], 1, 4, {})).toEqual([seg(0, 4)]);
+  });
+});
+
+describe("beam design: presets", () => {
+  const designed: StructuralState = {
+    ...withDesign({ varies: true, mode: "segments", segments: [seg(0, 2), seg(2, 4, { shape: "rectangular_tube" })], holes: [hole] }),
+    material: "Aluminium", beam: { ...defaults.beam, length: 4, loads: [{ kind: "udl", value: 2e3, x: 0, x_end: 4 }] },
+  };
+
+  it("keeps the beam design and the loading, not the other tabs", () => {
+    const p = presetOf(designed);
+    expect(Object.keys(p).sort()).toEqual(["beam", "customMaterials", "design", "material", "section"]);
+    expect(presetState(defaults, JSON.parse(JSON.stringify(p)))).toEqual({
+      section: designed.section, material: "Aluminium", customMaterials: designed.customMaterials, beam: designed.beam, design: designed.design,
+    });
+  });
+
+  it("serialises, parses and merges imports (imported names win)", () => {
+    const a = { name: "a", state: presetOf(defaults) };
+    const b = { name: "b", state: presetOf(designed) };
+    expect(parsePresets(serializePresets([a, b]))).toEqual([a, b]);
+    expect(parsePresets([a, { name: " a ", state: { material: "X" } }])).toEqual([{ name: "a", state: { material: "X" } }]);
+    const a2 = { name: "a", state: { material: "Titanium" } };
+    expect(mergePresets([a, b], [a2, { name: "c", state: {} }]).map((p) => [p.name, p.state.material])).toEqual([["a", "Titanium"], ["b", "Aluminium"], ["c", undefined]]);
+    expect(upsertPreset([a], b).map((p) => p.name)).toEqual(["a", "b"]);
+    expect(deletePreset([a, b], "a")).toEqual([b]);
+  });
+
+  it("rejects files that are not presets and survives malformed presets", () => {
+    expect(parsePresets("{not json")).toBeNull();
+    expect(parsePresets({ kind: "something" })).toBeNull();
+    expect(parsePresets(42)).toBeNull();
+    expect(parsePresets([1, null, { name: "", state: {} }, { name: "x" }, { name: "y", state: [] }])).toEqual([]);
+    const junk = presetState(defaults, { section: "x", material: 3, customMaterials: "y", beam: { length: "long", left_support: "glue", loads: [{ kind: "push" }, { kind: "point", value: "a" }] }, design: [1] });
+    expect(junk.section).toEqual(defaults.section);
+    expect(junk.material).toBe(defaults.material);
+    expect(junk.customMaterials).toEqual(defaults.customMaterials);
+    expect(junk.beam).toEqual({ ...defaults.beam, loads: [{ kind: "point", value: 0, x: 0, x_end: null }] });
+    expect(junk.design).toEqual(defaults.design);
+    expect(presetState(defaults, null)).toEqual(presetState(defaults, {}));
   });
 });
 
