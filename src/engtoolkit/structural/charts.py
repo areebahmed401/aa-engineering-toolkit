@@ -1,6 +1,8 @@
 """Chart specs for the structural tools (SI units; front ends convert for display)."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 
 from engtoolkit.core.charts import Chart, Series, Shape
@@ -19,7 +21,9 @@ def section_charts(section, res=None) -> list[Chart]:
     ])]
 
 
-def beam_charts(inp, res, section=None) -> list[Chart]:
+def beam_charts(inp, res, section=None, geometry=None) -> list[Chart]:
+    """Diagrams; with the section also its outline and the stress across it at max |M|. A beam whose section
+    varies or has web openings (``geometry``) adds the side view and the stress envelopes along the span."""
     charts = [
         Chart("deflection", "Deflection", "x", "m", "Deflection", "m",
               series=[Series("Deflection", res.x, res.deflection, color=PRIMARY)]),
@@ -30,10 +34,39 @@ def beam_charts(inp, res, section=None) -> list[Chart]:
         Chart("moment", "Bending moment (sagging +)", "x", "m", "Moment", "N·m",
               series=[Series("Moment", res.x_internal, res.moment, fill=True, color=ORANGE)]),
     ]
-    if section is not None:
+    if geometry is not None:
+        net = geometry.net(res.x_max_moment)
+        charts.append(section_charts(net.section)[0])
+        # the net section at max |M| in the attributes the stress chart reads
+        charts.append(_bending_stress_chart(SimpleNamespace(
+            c_bottom=net.y_n, c_top=net.height - net.y_n, CoG_y=net.y_n, Iyy=net.Iyy, height=net.height), res))
+        charts.append(_elevation_chart(res))
+        charts.append(Chart("stress_envelope", "Bending stress envelope along the span", "x", "m", "Stress", "Pa",
+                            series=[Series("Max tension", res.x_internal, res.sigma_tension_env, fill=True,
+                                           color=ORANGE),
+                                    Series("Max compression", res.x_internal,
+                                           [-s for s in res.sigma_compression_env], fill=True, color=BLUE)]))
+    elif section is not None:
         charts.append(section_charts(section)[0])
         charts.append(_bending_stress_chart(section, res))
     return charts
+
+
+def _elevation_chart(res) -> Chart:
+    """Side view: segment outlines, web openings and the neutral axis (global elevation)."""
+    shapes = [Shape(p) for p in res.elevation] + [Shape(h, hole=True) for h in res.holes_outline]
+    return Chart("elevation", "Side view", "x", "m", "y", "m", shapes=shapes, series=[
+        Series("Neutral axis", res.x_props, res.y_neutral_x, dash=True, color=BLUE)])
+
+
+def beam_design_charts(res) -> list[Chart]:
+    return [
+        _elevation_chart(res),
+        Chart("stiffness", "Bending stiffness along the span", "x", "m", "E·I", "N·m^2",
+              series=[Series("E·I", res.x_props, res.EI_x, color=PRIMARY)]),
+        Chart("area", "Net area along the span", "x", "m", "A", "m^2",
+              series=[Series("A", res.x_props, res.A_x, fill=True, color=ACCENT)]),
+    ]
 
 
 def _bending_stress_chart(section, res) -> Chart:

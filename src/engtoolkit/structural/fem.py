@@ -1,8 +1,9 @@
 """
 2D beam finite elements (Euler-Bernoulli and Timoshenko).
 
-Assumptions: linear elastic, small deflections, prismatic beam, bending about the y-axis
-(uses shape.Iyy), any end-condition combination.
+Assumptions: linear elastic, small deflections, bending about the y-axis (uses shape.Iyy), any
+end-condition combination. Prismatic by default; ``x_nodes`` + ``stiffness`` give a section varying along
+the span (each element integrates its own EI(x), and GA(x) for Timoshenko, by Gauss quadrature).
 
 Sign convention (see loads.py): P, w positive downward; applied M positive counter-clockwise;
 v positive upward; sagging moment positive; V = dM/dx; reactions positive upward / counter-clockwise.
@@ -32,11 +33,20 @@ def _hermite(xi, Le):
 
 
 class FEMSolver:
-    def __init__(self, beam, n_elem=20, theory="EB", nu=None, kappa=5/6):
-        """theory: "EB" (Euler-Bernoulli) or "TB" (Timoshenko, shear correction factor kappa)."""
+    def __init__(self, beam, n_elem=20, theory="EB", nu=None, kappa=5/6, x_nodes=None, stiffness=None):
+        """
+        theory: "EB" (Euler-Bernoulli) or "TB" (Timoshenko, shear correction factor kappa).
+
+        Varying section: ``x_nodes`` (node positions 0 … L, replaces n_elem) and ``stiffness`` (xs → (EI, GA)
+        arrays). Euler-Bernoulli elements integrate EI(x) N''ᵀN'' with 3-point Gauss; Timoshenko elements use
+        their Gauss-averaged EI and GA in the prismatic element.
+        """
         self.beam = beam
+        if x_nodes is not None:
+            n_elem = len(x_nodes) - 1
         self.n_elem = n_elem
         self.theory = theory
+        self._stiffness = stiffness
 
         self.L = beam.length
         self.E = beam.E
@@ -48,8 +58,12 @@ class FEMSolver:
 
         self.n_nodes = n_elem + 1
         self.ndof = 2 * self.n_nodes
-        self.Le = self.L / n_elem
-        self.x = np.linspace(0, self.L, self.n_nodes)
+        if x_nodes is None:
+            self.Le = self.L / n_elem
+            self.x = np.linspace(0, self.L, self.n_nodes)
+        else:
+            self.Le = None  # element lengths vary: see _x0 / _len
+            self.x = np.asarray(x_nodes, dtype=float)
 
         self.K = np.zeros((self.ndof, self.ndof))
         self.F = np.zeros(self.ndof)
@@ -61,8 +75,14 @@ class FEMSolver:
         self.U = None
 
     # ---------------------- Internal Methods ----------------------
-    def _element_stiffness(self, Le):
-        EI = self.E * self.I
+    def _x0(self, e):
+        return e * self.Le if self.Le is not None else self.x[e]
+
+    def _len(self, e):
+        return self.Le if self.Le is not None else self.x[e + 1] - self.x[e]
+
+    def _element_stiffness(self, Le, EI=None, kGA=None):
+        EI = self.E * self.I if EI is None else EI
         if self.theory == "EB":
             return EI / Le**3 * np.array([
                 [12, 6*Le, -12, 6*Le],
@@ -70,7 +90,10 @@ class FEMSolver:
                 [-12, -6*Le, 12, -6*Le],
                 [6*Le, 2*Le**2, -6*Le, 4*Le**2]
             ])
-        phi = 12 * EI / (self.kappa * self.G * self.A * Le**2)
+        if kGA is None:
+            phi = 12 * EI / (self.kappa * self.G * self.A * Le**2)
+        else:
+            phi = 12 * EI / (kGA * Le**2)
         fac = EI / (Le**3 * (1 + phi))
         return fac * np.array([
             [12, 6*Le, -12, 6*Le],
@@ -79,41 +102,65 @@ class FEMSolver:
             [6*Le, (2-phi)*Le**2, -6*Le, (4+phi)*Le**2]
         ])
 
+    def _varying_stiffness(self):
+        """Element matrices of a varying section from EI, GA at 3 Gauss points per element."""
+        gp, gw = np.polynomial.legendre.leggauss(3)
+        s, w = 0.5 * (gp + 1), 0.5 * gw
+        x0, Le = self.x[:-1], np.diff(self.x)
+        xg = x0[:, None] + Le[:, None] * s[None, :]
+        EI, GA = (np.asarray(a, dtype=float).reshape(xg.shape) for a in self._stiffness(xg.ravel()))
+        kes = []
+        for e in range(self.n_elem):
+            h = Le[e]
+            if self.theory == "EB":
+                B = np.array([(-6 + 12*s) / h**2, (-4 + 6*s) / h, (6 - 12*s) / h**2, (-2 + 6*s) / h])  # N''
+                kes.append(h * (B * (w * EI[e])) @ B.T)
+            else:
+                kes.append(self._element_stiffness(h, EI=float(w @ EI[e]), kGA=self.kappa * float(w @ GA[e])))
+        return kes
+
     def _assemble_stiffness(self):
-        self.ke = self._element_stiffness(self.Le)
+        if self.Le is not None:
+            self.ke = self._element_stiffness(self.Le)
+            self.kes = [self.ke] * self.n_elem
+        else:
+            self.kes = self._varying_stiffness()
         for e in range(self.n_elem):
             dofs = [2*e, 2*e+1, 2*e+2, 2*e+3]
-            self.K[np.ix_(dofs, dofs)] += self.ke
+            self.K[np.ix_(dofs, dofs)] += self.kes[e]
 
     def _locate(self, x):
         """Element index and local coordinate xi for a position along the beam."""
+        if self.Le is None:
+            e = int(min(max(np.searchsorted(self.x, x, side="right") - 1, 0), self.n_elem - 1))
+            return e, (x - self.x[e]) / self._len(e)
         e = min(int(x / self.Le), self.n_elem - 1)
         xi = (x - e * self.Le) / self.Le
         return e, xi
 
     def _assemble_loads(self):
-        Le = self.Le
         gauss_pts, gauss_w = np.polynomial.legendre.leggauss(3)
         for load in self.beam.loads:
             if isinstance(load, PointLoad):
                 e, xi = self._locate(load.x)
-                N, _ = _hermite(xi, Le)
+                N, _ = _hermite(xi, self._len(e))
                 self.F_elem[e] -= load.P * N
             elif isinstance(load, DistributedLoad):
                 x2_load = load.x2 if load.x2 is not None else self.L
                 for e in range(self.n_elem):
-                    a = max(load.x1, e * Le)
-                    b = min(x2_load, (e + 1) * Le)
+                    Le, x0 = self._len(e), self._x0(e)
+                    a = max(load.x1, x0)
+                    b = min(x2_load, self._x0(e + 1))
                     if b <= a:
                         continue
                     # Consistent nodal loads: integral of N(x) * w over the loaded part
                     for gp, gw in zip(gauss_pts, gauss_w):
                         xg = 0.5 * (b - a) * gp + 0.5 * (a + b)
-                        N, _ = _hermite((xg - e * Le) / Le, Le)
+                        N, _ = _hermite((xg - x0) / Le, Le)
                         self.F_elem[e] -= load.w * N * gw * 0.5 * (b - a)
             elif isinstance(load, MomentLoad):
                 e, xi = self._locate(load.x)
-                _, dN = _hermite(xi, Le)
+                _, dN = _hermite(xi, self._len(e))
                 self.F_elem[e] += load.M * dN
 
         for e in range(self.n_elem):
@@ -159,7 +206,7 @@ class FEMSolver:
         xs, Vs, Ms = [], [], []
         for e in range(self.n_elem):
             dofs = [2*e, 2*e+1, 2*e+2, 2*e+3]
-            q = self.ke @ self.U[dofs] - self.F_elem[e]
+            q = self.kes[e] @ self.U[dofs] - self.F_elem[e]
             xs.extend([self.x[e], self.x[e + 1]])
             Vs.extend([q[0], -q[2]])
             Ms.extend([-q[1], q[3]])
