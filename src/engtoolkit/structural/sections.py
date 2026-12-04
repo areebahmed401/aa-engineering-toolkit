@@ -949,6 +949,390 @@ class ThinWalledSection(CrossSection):
 
 
 # =========================================================
+# NET SECTIONS (WEB OPENINGS) AND SECTIONS VARYING ALONG THE SPAN
+# =========================================================
+
+def _clip_band(ring: list[Point], lo: float, hi: float) -> list[Point]:
+    """The part of polygon ``ring`` (z, y) with lo ≤ y ≤ hi (Sutherland-Hodgman against the two lines)."""
+    def clip(pts, inside, y0):
+        out = []
+        for k in range(len(pts)):
+            p, q = pts[k - 1], pts[k]
+            if inside(q[1]):
+                if not inside(p[1]):
+                    t = (y0 - p[1]) / (q[1] - p[1])
+                    out.append((p[0] + t * (q[0] - p[0]), y0))
+                out.append(q)
+            elif inside(p[1]):
+                t = (y0 - p[1]) / (q[1] - p[1])
+                out.append((p[0] + t * (q[0] - p[0]), y0))
+        return out
+    pts = clip(list(ring), lambda y: y >= lo, lo)
+    return clip(pts, lambda y: y <= hi, hi) if len(pts) >= 3 else []
+
+
+def _material_rings(section: CrossSection) -> list[tuple[list[Point], float, int]]:
+    """(ring, sign, part index) of the material polygons; sign makes each ring count + (solid) or − (hole)."""
+    rings = getattr(section, "_net_rings", None)
+    if rings is None:
+        if isinstance(section, ThinWalledSection):
+            raw = [(s, 1.0, k) for k, s in enumerate(section.strips)]
+        else:
+            out = section.outline()
+            raw = [(out["outer"], 1.0, 0)] + [(h, -1.0, 0) for h in out["holes"]]
+        rings = [(r, s * (1.0 if _ring_integrals(r)[0] > 0 else -1.0), k) for r, s, k in raw]
+        section._net_rings = rings
+    return rings
+
+
+def _subtract_bands(lo: float, hi: float, bands) -> list[tuple[float, float]]:
+    """Interval [lo, hi] minus the (disjoint) bands."""
+    segs = [(lo, hi)]
+    for a, b in sorted(bands):
+        new = []
+        for s0, s1 in segs:
+            if b <= s0 or a >= s1:
+                new.append((s0, s1))
+                continue
+            if a > s0:
+                new.append((s0, a))
+            if b < s1:
+                new.append((b, s1))
+        segs = new
+    return segs
+
+
+@dataclass
+class NetSection:
+    """
+    Section at one position along a beam, net of the web openings there (heights in the section's own frame,
+    from its bottom). ``area``, ``Iyy``, ``Izz``, ``Iyz`` are equivalent values in the reference material
+    (composite sections) about the modulus-weighted centroid (``z_n``, ``y_n``); ``parts`` are the stress
+    parts {name, material, n, y_min, y_max, f_t, f_c, intervals} with ``intervals`` the heights where the
+    part has material at this position.
+    """
+    section: CrossSection
+    area: float
+    A_geom: float
+    Iyy: float
+    Izz: float
+    Iyz: float
+    y_n: float
+    z_n: float
+    height: float
+    mass_per_m: float
+    parts: list
+    bands: list
+
+
+def net_section(section: CrossSection, material: Material, bands=()) -> NetSection:
+    """
+    ``section`` minus the horizontal ``bands`` [(y_lo, y_hi)] (openings through the full width): the full
+    analytic properties minus those of band ∩ material polygons (clipped outline, or each wall strip of a
+    custom cross section with its own modular ratio and density), so a section without openings keeps its
+    exact values. ``material`` is the reference (main) material.
+    """
+    parts = []
+    for p in section.stress_parts():
+        mat = p["material"] if p["material"] is not None else material
+        parts.append({"name": p["name"] or mat.name, "material": mat, "n": float(p["n"]),
+                      "y_min": float(p["y_min"]), "y_max": float(p["y_max"]),
+                      "f_t": mat.f_t or math.nan, "f_c": mat.f_c or math.nan,
+                      "intervals": _subtract_bands(float(p["y_min"]), float(p["y_max"]), bands)})
+    A, yc, zc = section.area, section.CoG_y, section.CoG_z
+    Iyy, Izz, Iyz = section.Iyy, section.Izz, section.Iyz
+    A_geom, mass = section.A_geom, section.mass_per_m(material.rho)
+    if bands:
+        d = [0.0] * 6  # equivalent ∫dA, ∫z, ∫y, ∫z², ∫y², ∫zy of the removed material (frame origin)
+        dAg = dm = 0.0
+        for ring, sign, k in _material_rings(section):
+            nk, rho = parts[k]["n"], parts[k]["material"].rho
+            for lo, hi in bands:
+                pts = _clip_band(ring, lo, hi)
+                if len(pts) < 3:
+                    continue
+                v = _ring_integrals(pts)
+                d = [a + sign * nk * b for a, b in zip(d, v)]
+                dAg += sign * v[0]
+                dm += sign * rho * v[0]
+        A_n = A - d[0]
+        y_n = (A * yc - d[2]) / A_n
+        z_n = (A * zc - d[1]) / A_n
+        Iyy = Iyy + A * yc**2 - d[4] - A_n * y_n**2
+        Izz = Izz + A * zc**2 - d[3] - A_n * z_n**2
+        Iyz = Iyz + A * zc * yc - d[5] - A_n * z_n * y_n
+        A, yc, zc, A_geom, mass = A_n, y_n, z_n, A_geom - dAg, mass - dm
+    return NetSection(section, A, A_geom, Iyy, Izz, Iyz, yc, zc, section.height, mass, parts, list(bands))
+
+
+@dataclass
+class WebHole:
+    """
+    Opening (prism through the full width z) at ``x`` along the span, centre ``y`` above the section bottom
+    (section frame, so the opening follows the bottom where the depth changes): a circle of ``diameter`` or
+    a rectangle ``length`` (along x) × ``height``.
+    """
+    kind: str
+    x: float
+    y: float
+    diameter: float = 0.0
+    length: float = 0.0
+    height: float = 0.0
+    label: str = ""
+
+    @property
+    def half_length(self) -> float:
+        return self.diameter / 2 if self.kind == "circle" else self.length / 2
+
+    @property
+    def half_height(self) -> float:
+        return self.diameter / 2 if self.kind == "circle" else self.height / 2
+
+    def chord(self, x: float) -> float:
+        """Height of the opening at position x (0 outside it)."""
+        d = abs(x - self.x)
+        if self.kind == "circle":
+            r = self.diameter / 2
+            return 2 * math.sqrt(r * r - d * d) if d < r else 0.0
+        return self.height if d <= self.length / 2 * (1 + 1e-12) else 0.0
+
+    def outline(self, n: int = 48) -> list[Point]:
+        """Outline in (x, height above the section bottom)."""
+        if self.kind == "circle":
+            return _circle(self.x, self.y, self.diameter / 2, n)
+        return _rect(self.x - self.length / 2, self.y - self.height / 2, self.length, self.height)
+
+
+class BeamGeometry:
+    """
+    Beam whose cross-section varies along the span, with optional web openings.
+
+    ``segments`` [(x_start, x_end, section)] cover [0, L] without gaps or overlaps; ``section`` is a
+    CrossSection (constant) or a callable t → CrossSection for t = (x − x_start)/(x_end − x_start) ∈ [0, 1]
+    (linear taper). ``holes`` are :class:`WebHole` s. ``material`` is the reference (main) material.
+
+    Global elevation frame (side view): x along the span, y up from the lowest point of the beam; ``align``
+    places sections of different depths with their tops at y = H_max ("top"), their centres at H_max/2
+    ("centre") or their bottoms at 0 ("bottom"), H_max the largest depth. Alignment only moves the drawing:
+    beam theory uses each section about its own neutral axis.
+    """
+
+    def __init__(self, length: float, material: Material, segments, holes=(), align: str = "top"):
+        self.L = float(length)
+        self.material = material
+        self.align = align
+        self._tol = 1e-9 * self.L
+        segs = sorted(segments, key=lambda s: s[0])
+        if not segs:
+            raise ValueError("At least one span section is needed")
+        prev = 0.0
+        for x0, x1, _ in segs:
+            if x1 <= x0:
+                raise ValueError(f"Span section from x = {x0:g} m must end after it starts (x_end = {x1:g} m)")
+            if x0 > prev + self._tol:
+                raise ValueError(f"Span sections leave a gap from x = {prev:g} to {x0:g} m")
+            if x0 < prev - self._tol:
+                raise ValueError(f"Span sections overlap between x = {x0:g} and {prev:g} m")
+            prev = x1
+        if abs(prev - self.L) > self._tol:
+            if prev < self.L:
+                raise ValueError(f"Span sections leave a gap from x = {prev:g} to {self.L:g} m (the span)")
+            raise ValueError(f"Span sections reach x = {prev:g} m, beyond the span ({self.L:g} m)")
+        self.segments = [(float(x0), float(x1), s) for x0, x1, s in segs]
+        self._x0s = [s[0] for s in self.segments]
+        self._cache: dict = {}
+        self._net_cache: dict = {}
+        self.H_max = max(max(self.section(x0, 1).height, self.section(x1, -1).height)
+                         for x0, x1, _ in self.segments)
+        self.holes = list(holes)
+        self._validate_holes()
+
+    @classmethod
+    def uniform(cls, section: CrossSection, material: Material, length: float) -> "BeamGeometry":
+        return cls(length, material, [(0.0, length, section)])
+
+    @property
+    def name(self) -> str:
+        names = []
+        for _, _, s in self.segments:
+            nm = s.name if isinstance(s, CrossSection) else f"{s(0.0).name} (tapered)"
+            if nm not in names:
+                names.append(nm)
+        out = " / ".join(names)
+        if self.holes:
+            out += f", {len(self.holes)} web opening" + ("s" if len(self.holes) > 1 else "")
+        return out
+
+    # ---------------- section at x ----------------
+    def _segment(self, x: float, side: int = 1) -> int:
+        import bisect
+        k = min(max(bisect.bisect_right(self._x0s, x + self._tol) - 1, 0), len(self.segments) - 1)
+        if side < 0 and k > 0 and abs(x - self._x0s[k]) <= self._tol:
+            k -= 1
+        return k
+
+    def section(self, x: float, side: int = 1) -> CrossSection:
+        """Gross section at x (``side`` −1 takes the left segment at a segment boundary)."""
+        k = self._segment(x, side)
+        x0, x1, s = self.segments[k]
+        if isinstance(s, CrossSection):
+            return s
+        t = min(max((x - x0) / (x1 - x0), 0.0), 1.0)
+        key = (k, t)
+        if key not in self._cache:
+            self._cache[key] = s(t)
+        return self._cache[key]
+
+    def bands(self, x: float) -> list[tuple[float, float]]:
+        """Height bands (section frame) removed by the openings at x."""
+        out = []
+        for h in self.holes:
+            c = h.chord(x)
+            if c > 0:
+                out.append((h.y - c / 2, h.y + c / 2))
+        return out
+
+    def net(self, x: float, side: int = 1) -> NetSection:
+        key = (x, side)
+        if key not in self._net_cache:
+            self._net_cache[key] = net_section(self.section(x, side), self.material, self.bands(x))
+        return self._net_cache[key]
+
+    def y_bottom(self, x: float, side: int = 1) -> float:
+        """Elevation of the section bottom at x (global frame)."""
+        gap = self.H_max - self.section(x, side).height
+        return {"top": gap, "centre": gap / 2}.get(self.align, 0.0)
+
+    def breakpoints(self) -> list[float]:
+        """Segment boundaries and opening edges."""
+        pts = [s[0] for s in self.segments[1:]]
+        for h in self.holes:
+            pts += [h.x - h.half_length, h.x + h.half_length]
+        return pts
+
+    def hole_spans(self) -> list[tuple[float, float]]:
+        return [(h.x - h.half_length, h.x + h.half_length) for h in self.holes]
+
+    def stiffness(self, E: float, G: float):
+        """xs → (EI, GA) arrays of the net sections (GA ≈ G_ref·A_eq, for Timoshenko shear)."""
+        import numpy as np
+
+        def f(xs):
+            nets = [self.net(float(x)) for x in xs]
+            return np.array([E * n.Iyy for n in nets]), np.array([G * n.area for n in nets])
+        return f
+
+    def _validate_holes(self):
+        L, tol = self.L, self._tol
+        for k, h in enumerate(self.holes):
+            name = h.label or f"web opening {k + 1}"
+            a, b = h.x - h.half_length, h.x + h.half_length
+            if a < -tol or b > L + tol:
+                raise ValueError(f"{name} (x = {a:g} to {b:g} m) lies outside the span (0 to {L:g} m)")
+            xs = [a + (b - a) * i / 40 for i in range(41)] + [h.x] + [x0 for x0 in self._x0s if a < x0 < b]
+            for x in xs:
+                c = h.chord(x)
+                lo, hi = h.y - c / 2, h.y + c / 2
+                H = min(self.section(x, -1).height, self.section(x, 1).height)
+                if c > 0 and (lo <= 0 or hi >= H):
+                    raise ValueError(f"{name} reaches beyond the section at x = {x:g} m: it spans y = {lo:g} to "
+                                     f"{hi:g} m above the bottom, the section is {H:g} m deep")
+            for j in range(k):
+                g = self.holes[j]
+                if (abs(h.x - g.x) < h.half_length + g.half_length - tol
+                        and abs(h.y - g.y) < h.half_height + g.half_height - tol):
+                    raise ValueError(f"{g.label or f'web opening {j + 1}'} and {name} overlap")
+
+    # ---------------- properties along the span ----------------
+    def _prop_points(self, n: int = 201) -> list[tuple[float, int]]:
+        pts = {(self.L * i / (n - 1), 1) for i in range(n)}
+        for x0 in self._x0s[1:]:
+            pts |= {(x0, -1), (x0, 1)}
+        for h in self.holes:
+            a, b = h.x - h.half_length, h.x + h.half_length
+            pts |= {(a + (b - a) * i / 24, 1) for i in range(25)}
+        return sorted(pts)
+
+    def mass(self) -> float:
+        """Total mass ∫ Σ ρ_i A_i,net dx: Simpson per segment (exact for areas quadratic in a taper) minus the
+        openings (Gauss quadrature, circles in the angle so the chord is smooth)."""
+        import numpy as np
+        rho = self.material.rho
+        m = 0.0
+        for x0, x1, _ in self.segments:
+            f0, f1 = self.section(x0, 1).mass_per_m(rho), self.section(x1, -1).mass_per_m(rho)
+            fm = self.section((x0 + x1) / 2).mass_per_m(rho)
+            m += (x1 - x0) / 6 * (f0 + 4 * fm + f1)
+        gp, gw = np.polynomial.legendre.leggauss(16)
+        for h in self.holes:
+            if h.kind == "circle":
+                r = h.diameter / 2
+                th = gp * math.pi / 2
+                xs, ws = h.x + r * np.sin(th), gw * math.pi / 2 * r * np.cos(th)
+            else:
+                a, b = h.x - h.half_length, h.x + h.half_length
+                cuts = [a] + [x0 for x0 in self._x0s if a < x0 < b] + [b]
+                xs = np.concatenate([(q - p) / 2 * gp + (p + q) / 2 for p, q in zip(cuts[:-1], cuts[1:])])
+                ws = np.concatenate([(q - p) / 2 * gw for p, q in zip(cuts[:-1], cuts[1:])])
+            for x, w in zip(xs, ws):
+                sec = self.section(float(x))
+                lost = sec.mass_per_m(rho) - net_section(sec, self.material, [(h.y - h.chord(float(x)) / 2,
+                                                                                 h.y + h.chord(float(x)) / 2)]).mass_per_m
+                m -= w * lost
+        return float(m)
+
+    def elevation(self) -> list[list[Point]]:
+        """Side outline per segment (global frame): bottom edge left → right, top edge back."""
+        out = []
+        for x0, x1, _ in self.segments:
+            b0, b1 = self.y_bottom(x0, 1), self.y_bottom(x1, -1)
+            out.append([(x0, b0), (x1, b1), (x1, b1 + self.section(x1, -1).height),
+                        (x0, b0 + self.section(x0, 1).height)])
+        return out
+
+    def holes_outline(self) -> list[list[Point]]:
+        """Opening outlines in the global frame."""
+        return [[(x, self.y_bottom(x) + y) for x, y in h.outline()] for h in self.holes]
+
+    def property_arrays(self) -> dict:
+        """x_props, A_x (net geometric), EI_x, y_neutral_x / y_top_x / y_bottom_x (global), elevation,
+        holes_outline, mass_total. Segment boundaries appear twice (left and right value)."""
+        E = self.material.E
+        xs, A, EI, yn, yt, yb = [], [], [], [], [], []
+        for x, side in self._prop_points():
+            n = self.net(x, side)
+            b = self.y_bottom(x, side)
+            xs.append(x)
+            A.append(n.A_geom)
+            EI.append(E * n.Iyy)
+            yn.append(b + n.y_n)
+            yt.append(b + n.height)
+            yb.append(b)
+        return dict(x_props=xs, A_x=A, EI_x=EI, y_neutral_x=yn, y_top_x=yt, y_bottom_x=yb,
+                    elevation=[[list(p) for p in poly] for poly in self.elevation()],
+                    holes_outline=[[list(p) for p in poly] for poly in self.holes_outline()],
+                    mass_total=self.mass())
+
+    def properties_at(self, x: float) -> SectionProperties:
+        """Section properties at x net of the openings there (torsion, warping and shear centre: NaN where an
+        opening cuts the section, since they are not computed for net sections)."""
+        import dataclasses
+        mat = self.material
+        sec = self.section(x)
+        props = sec.properties(rho=mat.rho, E=mat.E, G=mat.G)
+        n = self.net(x)
+        if not n.bands:
+            return props
+        c = max(n.height - n.y_n, n.y_n)
+        nan = math.nan
+        return dataclasses.replace(
+            props, area=n.area, Iyy=n.Iyy, Izz=n.Izz, Iyz=n.Iyz, Ip=n.Iyy + n.Izz, W_el_y=n.Iyy / c,
+            r_y=(n.Iyy / n.area) ** 0.5, J_torsion=nan, W_torsion=nan, C_warping=nan, CoG_y=n.y_n, CoG_z=n.z_n,
+            CoS_y=nan, CoS_z=nan, mass_per_m=n.mass_per_m, EI_y=mat.E * n.Iyy, EA=mat.E * n.area, GJ=nan,
+            A_geom=n.A_geom, y_neutral=n.y_n)
+
+
+# =========================================================
 # BEAM OBJECT
 # =========================================================
 
@@ -963,6 +1347,7 @@ class Beam:
         self.left_end = None
         self.right_end = None
         self.length = length
+        self.geometry: BeamGeometry | None = None  # section varying along the span / web openings
 
         # Specific properties for performance metrics (lightweighting criteria)
         sy, su, E, rho = material.yield_strength, material.ultimate_strength, material.E, material.rho
@@ -979,6 +1364,8 @@ class Beam:
         self.loads.append(load)
 
     def get_mass(self):  # kg
+        if self.geometry is not None:
+            return self.geometry.mass()
         return self.shape.mass_per_m(self.rho) * self.length
 
 

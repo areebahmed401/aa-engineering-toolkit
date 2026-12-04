@@ -18,8 +18,8 @@ from .kinematics import PolePlanInputs
 from .loads import DistributedLoad, MomentLoad, PointLoad, support
 from .polplan import PolePlanResult, analyze_pole_plan
 from .sections import (
-    Beam, CBeam, Circle, CrossSection, Ellipse, HollowCircle, IBeam, LBeam, Rectangle,
-    RectangularTube, SectionProperties, TBeam, ThinWalledSection, ZBeam,
+    Beam, BeamGeometry, CBeam, Circle, CrossSection, Ellipse, HollowCircle, IBeam, LBeam, Rectangle,
+    RectangularTube, SectionProperties, TBeam, ThinWalledSection, WebHole, ZBeam,
 )
 from .thin_walled import ShearFlowResult, sectorial, shear_flow
 from .torsion import solve_torsion
@@ -222,24 +222,112 @@ class LoadInput(BaseModel):
     x_end: float | None = Input(None, "m", "UDL end (blank = beam end)")
 
 
-class BeamAnalysisInputs(BaseModel):
+class SpanSegmentInput(BaseModel):
+    x_start: float = Input(0.0, "m", "Segment start", ge=0)
+    x_end: float = Input(1.0, "m", "Segment end", gt=0)
+    start: SectionInputs = Field(default=SectionInputs(), description="Section (at the segment start if tapered)")
+    end: SectionInputs | None = Field(default=None, description="Section at the segment end: linear taper, same "
+                                                                "shape (blank = constant section)")
+
+
+class WebHoleInput(BaseModel):
+    kind: Literal["circle", "rect"] = Input("circle", "", "Opening shape")
+    x: float = Input(1.0, "m", "Centre position along the span (first opening of a pattern)", ge=0)
+    y: float = Input(0.11, "m", "Centre height above the section bottom", gt=0)
+    diameter: float = Input(0.08, "m", "Diameter (circle)", gt=0)
+    length: float = Input(0.15, "m", "Length along the span (rect)", gt=0)
+    height: float = Input(0.08, "m", "Height (rect)", gt=0)
+    count: int = Input(1, "", "Number of openings in the pattern", ge=1)
+    spacing: float = Input(0.0, "m", "Centre-to-centre spacing of the pattern (towards +x)", ge=0)
+
+
+class BeamGeometryInputs(BaseModel):
     section: SectionInputs = Field(default_factory=SectionInputs)
     material: str = Input("Steel", "", "Material", json_schema_extra={"choices": "materials:metal"})
     custom_material: CustomMaterialInput = Field(default_factory=CustomMaterialInput)  # legacy single "Custom"
     custom_materials: list[CustomMaterialInput] = _custom_materials_field()
     length: float = Input(2.0, "m", "Span", gt=0)
+    # Plain defaults (not default_factory) so the JSON schema carries them
+    span_sections: list[SpanSegmentInput] = Field(
+        default=[], description="Sections along the span, covering 0 … L (empty = the section above everywhere)")
+    web_holes: list[WebHoleInput] = Field(default=[], description="Web openings through the full width")
+    align: Literal["top", "centre", "bottom"] = Input(
+        "top", "", "Side view: line up sections of different depth at their top, centre or bottom")
+    migrate_custom = model_validator(mode="after")(_legacy_custom)
+
+
+class BeamAnalysisInputs(BeamGeometryInputs):
     left_support: Literal["fixed", "pinned", "roller", "free"] = Input("fixed", "", "Left support")
     right_support: Literal["fixed", "pinned", "roller", "free"] = Input("free", "", "Right support")
     loads: list[LoadInput] = Field(default_factory=lambda: [LoadInput()])
     theory: Literal["EB", "TB"] = Input("EB", "", "Beam theory (EB = Euler-Bernoulli, TB = Timoshenko)")
     n_elem: int = Input(200, "", "FEM elements", ge=4, le=2000)
-    migrate_custom = model_validator(mode="after")(_legacy_custom)
+
+
+# Dimensions interpolated along a tapered segment
+_TAPER_FIELDS = ("width", "height", "thickness", "web_thickness", "radius", "inner_radius")
+
+
+def _segment_section(seg: SpanSegmentInput, mat: Material, resolve: Callable[[str], Material]):
+    """CrossSection of a constant segment, or t → CrossSection of a linear taper (t = 0 … 1 along it)."""
+    a, b = seg.start, seg.end
+    where = f"Span section {seg.x_start:g}–{seg.x_end:g} m"
+    if b is None:
+        return build_section(a, mat, resolve)
+    if b.shape != a.shape:
+        raise ValueError(f"{where}: a taper needs the same shape at both ends ({SHAPE_LABELS[a.shape]} → "
+                         f"{SHAPE_LABELS[b.shape]})")
+    if a.shape == "thin_walled":
+        same = a.nodes == b.nodes and a.walls == b.walls
+    else:
+        same = all(getattr(a, f) == getattr(b, f) for f in SHAPE_FIELDS[a.shape])
+    if same:
+        return build_section(a, mat, resolve)
+    if a.shape in ("profile", "thin_walled"):
+        raise ValueError(f"{where}: a {SHAPE_LABELS[a.shape]} cannot taper (leave the end section blank)")
+    return lambda t: build_section(a.model_copy(update={f: (1 - t) * getattr(a, f) + t * getattr(b, f)
+                                                        for f in _TAPER_FIELDS}), mat, resolve)
+
+
+def _web_holes(holes: list[WebHoleInput]) -> list[WebHole]:
+    out = []
+    for k, h in enumerate(holes):
+        for j in range(h.count):
+            label = f"Web opening {k + 1}" + (f" (no. {j + 1} of the pattern)" if h.count > 1 else "")
+            out.append(WebHole(h.kind, h.x + j * h.spacing, h.y, diameter=h.diameter, length=h.length,
+                               height=h.height, label=label))
+    return out
+
+
+def build_geometry(inp: BeamGeometryInputs, mat: Material, resolve: Callable[[str], Material],
+                   uniform: bool = False) -> BeamGeometry | None:
+    """
+    Geometry along the span: ``span_sections`` (or ``section`` everywhere) with ``web_holes``. None for a
+    uniform beam without openings (prismatic path) unless ``uniform`` is set.
+    """
+    if not inp.span_sections and not inp.web_holes and not uniform:
+        return None
+    if inp.span_sections:
+        segs = [(s.x_start, s.x_end, _segment_section(s, mat, resolve)) for s in inp.span_sections]
+    else:
+        segs = [(0.0, inp.length, build_section(inp.section, mat, resolve))]
+    return BeamGeometry(inp.length, mat, segs, _web_holes(inp.web_holes), inp.align)
+
+
+def section_at(inp: BeamGeometryInputs, x: float) -> SectionProperties:
+    """Section properties at ``x`` along the span, net of the web openings there."""
+    resolve = _resolver(inp)
+    if not 0 <= x <= inp.length:
+        raise ValueError(f"x must be between 0 and {inp.length:g} m (the span)")
+    return build_geometry(inp, resolve(inp.material), resolve, uniform=True).properties_at(x)
 
 
 def build_beam(inp: BeamAnalysisInputs) -> Beam:
     resolve = _resolver(inp)
     mat = resolve(inp.material)
-    b = Beam(mat, inp.length, build_section(inp.section, mat, resolve))
+    geo = build_geometry(inp, mat, resolve)
+    b = Beam(mat, inp.length, geo.section(0.0) if geo is not None else build_section(inp.section, mat, resolve))
+    b.geometry = geo
     b.set_end_conditions(support(inp.left_support), support(inp.right_support))
     for load in inp.loads:
         if load.x > inp.length or (load.x_end is not None and load.x_end > inp.length):
@@ -257,9 +345,54 @@ def build_beam(inp: BeamAnalysisInputs) -> Beam:
                description="Determinacy check, then equilibrium or 2D FEM: reactions, deflection, shear, moment and stress.",
                reference="Closed-form beam tables (Roark; Gere & Goodno): PL³/3EI, 5wL⁴/384EI, wL²/8, wL²/12",
                tags=("beam", "FEM", "bending"), custom_page=True,
-               charts=lambda inp, res: _charts.beam_charts(inp, res, build_beam(inp).shape))
+               charts=lambda inp, res: _charts.beam_charts(inp, res, *_chart_beam(inp)))
 def beam_analysis_tool(inp: BeamAnalysisInputs) -> BeamAnalysisResult:
     return analyze_beam(build_beam(inp), theory=inp.theory, n_elem=inp.n_elem)
+
+
+def _chart_beam(inp: BeamAnalysisInputs):
+    b = build_beam(inp)
+    return b.shape, b.geometry
+
+
+# ---------------- beam design (section along the span, web openings) ----------------
+
+class BeamDesignInputs(BeamGeometryInputs):
+    x: float = Input(0.0, "m", "Position for the section property table", ge=0)
+
+
+@dataclass
+class BeamDesignResult(Result):
+    mass_total: float = rfield("kg", "Total mass")
+    depth_max: float = rfield("m", "Largest section depth")
+    x: float = rfield("m", "Position of the property table")
+    at_x: dict = rfield("", "Section properties at x, net of openings (fields as section_properties)",
+                        default_factory=dict, summary=False)
+    x_props: list = rfield("m", "x (section properties)", default_factory=list, summary=False)
+    A_x: list = rfield("m^2", "Net geometric area", default_factory=list, summary=False)
+    EI_x: list = rfield("N·m^2", "Bending stiffness E·I", default_factory=list, summary=False)
+    y_neutral_x: list = rfield("m", "Neutral axis elevation", default_factory=list, summary=False)
+    y_top_x: list = rfield("m", "Top edge elevation", default_factory=list, summary=False)
+    y_bottom_x: list = rfield("m", "Bottom edge elevation", default_factory=list, summary=False)
+    elevation: list = rfield("m", "Side outline polygons [[x, y], ...] per segment", default_factory=list,
+                             summary=False)
+    holes_outline: list = rfield("m", "Web opening polygons [[x, y], ...]", default_factory=list, summary=False)
+
+
+@register_tool("structural.beam_design", "Beam design (section along the span)", BeamDesignInputs,
+               description="Beam whose section varies along the span (segments, linear tapers) with web openings: "
+                           "side view, area and bending stiffness along the span, mass and net section properties.",
+               reference="Net section = gross section − openings (parallel-axis theorem, transformed section for "
+                         "composite walls); Gere & Goodno, Mechanics of Materials",
+               tags=("beam", "section", "openings", "taper"), custom_page=True,
+               charts=lambda inp, res: _charts.beam_design_charts(res))
+def beam_design_tool(inp: BeamDesignInputs) -> BeamDesignResult:
+    resolve = _resolver(inp)
+    if inp.x > inp.length:
+        raise ValueError(f"x must be between 0 and {inp.length:g} m (the span)")
+    geo = build_geometry(inp, resolve(inp.material), resolve, uniform=True)
+    arr = geo.property_arrays()
+    return BeamDesignResult(depth_max=geo.H_max, x=inp.x, at_x=geo.properties_at(inp.x).to_dict(), **arr)
 
 
 # ---------------- torsion ----------------

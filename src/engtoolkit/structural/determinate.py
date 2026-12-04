@@ -64,9 +64,9 @@ class DeterminateSolver:
             "use FEMSolver for statically indeterminate supports."
         )
 
-    def shear_moment(self, n=400):
-        """Shear V(x) and sagging-positive bending moment M(x) from a left free body."""
-        x = np.linspace(0, self.L, n)
+    def shear_moment(self, n=400, x=None):
+        """Shear V(x) and sagging-positive bending moment M(x) from a left free body (n points, or at ``x``)."""
+        x = np.linspace(0, self.L, n) if x is None else np.asarray(x, dtype=float)
         R = self.reactions()
         Ay = R.get("Ay", 0.0)
         MA = R.get("MA", 0.0)
