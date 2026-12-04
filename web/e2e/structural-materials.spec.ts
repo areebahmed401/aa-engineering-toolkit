@@ -135,6 +135,7 @@ test("custom materials: create, rename, reject duplicate names, delete, and they
   await ready();
   await expect(select.locator('option[value="Titanium"]')).toHaveCount(1);
   await expect(select.locator('option[value="Custom"]')).toHaveCount(1);
+  await page.getByTestId("custom-materials-toggle").click(); // collapsed: no custom material is in use
   await page.getByTestId("material-tab-Titanium").click();
   await expect(page.getByTestId("field-custom-E")).toHaveValue("110");
 

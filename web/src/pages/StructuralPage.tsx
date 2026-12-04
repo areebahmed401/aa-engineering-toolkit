@@ -7,14 +7,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Navigate, useParams, useSearchParams } from "react-router-dom";
 import { ChartView } from "../components/ChartView";
 import { FbdDiagram } from "../components/FbdDiagram";
-import { MaterialsEditor, modulusConv } from "../components/MaterialsEditor";
+import { modulusConv } from "../components/MaterialsEditor";
 import { NumberInput, type Conversion } from "../components/NumberInput";
 import { PolePlanEditor } from "../components/PolePlanEditor";
 import { ShearFlowEditor } from "../components/ShearFlowEditor";
 import { PolePlanPanel } from "../components/PolePlanPanel";
 import { SectionDrawing } from "../components/SectionDrawing";
 import { StressSection } from "../components/StressSection";
-import { BeamDesignCard, BeamPreviewCard, useToolRun } from "./BeamDesignControls";
+import { BeamCard, BeamPreviewCard, HolesCard, SectionAlongCard, SectionsCard, useToolRun } from "./BeamDesignControls";
+import { BeamPresetsBar } from "./BeamPresets";
 import { ShearFlowTab } from "./ShearFlowTab";
 import { TorsionTab } from "./TorsionTab";
 import { Card, ErrorBox, smallLength, stressConv, unitConv } from "./structuralShared";
@@ -25,8 +26,8 @@ import { download, markdownReport } from "../lib/report";
 import { hasMembers, parsePoleResult, poleReportExtra } from "../lib/polplan";
 import { defaultValues, fieldsFromSchema } from "../lib/schema";
 import {
-  addCustomMaterial, BEAM_TOOL, beamInputs, customSectionError, defaultState, deleteCustomMaterial, DESIGN_TOOL, designError, designInputs, determinacy, fromToolInputs, hasRemovedShape, isComposite, LOAD_UNITS,
-  loadCustomMaterials, loadErrors, mergeState, NEW_MATERIAL, parseStressParts, renameCustomMaterial, SECTION_TOOL, POLE_TOOL, polesInputs, saveCustomMaterials, sectionInputs,
+  BEAM_TOOL, beamInputs, customSectionError, defaultState, DESIGN_TOOL, designError, designInputs, determinacy, fromToolInputs, hasRemovedShape, isComposite, LOAD_UNITS,
+  loadCustomMaterials, loadErrors, mergeState, parseStressParts, SECTION_TOOL, POLE_TOOL, polesInputs, sectionInputs,
   sectionLabel, sectionMaterials, shapeMeta, shearError, shearInputs, SHEAR_TOOL, stateDiff, stressAt, SUPPORTS, thinWalledGeometry, TORSION_TOOL, torsionError,
   torsionInputs, type BeamValues, type FbdFormat, type Load, type LoadKind, type Reactions, type StructuralState, type SupportKind,
 } from "../lib/structural";
@@ -241,7 +242,7 @@ export function StructuralPage() {
       )}
 
       {tab === "section"
-        ? <SectionTab state={state} update={update} meta={meta} profiles={choices?.profiles ?? []} metals={choices?.materials.metal ?? []} response={response} units={units} />
+        ? <SectionTab state={state} defaults={defaults} update={update} meta={meta} profiles={choices?.profiles ?? []} metals={choices?.materials.metal ?? []} response={response} units={units} />
         : tab === "beam"
           ? <BeamTab state={state} update={update} response={response} units={units} onEditSection={() => setTab("section")} />
           : tab === "torsion"
@@ -282,139 +283,38 @@ export function StructuralPage() {
 
 // ---------------- shared bits ----------------
 
-function Select({ label, value, options, onChange, testId }: { label: string; value: string; options: { value: string; label: string }[]; onChange: (v: string) => void; testId?: string }) {
-  return (
-    <label className="block">
-      <span className="label">{label}</span>
-      <select className="input" value={value} onChange={(e) => onChange(e.target.value)} data-testid={testId}>
-        {!options.some((o) => o.value === value) && <option value={value}>{value}</option>}
-        {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-      </select>
-    </label>
-  );
-}
-
 function fieldMap(fields: ResultField[]): Record<string, ResultField> {
   return Object.fromEntries(fields.map((f) => [f.name, f]));
 }
 
 // ---------------- section tab ----------------
 
-const SHAPE_ICONS: Record<string, string> = {
-  rectangle: "M7 4h10v16H7z",
-  square_tube: "M5 5h14v14H5z M8 8v8h8V8z",
-  rectangular_tube: "M7 3h10v18H7z M9.5 5.5v13h5v-13z",
-  circle: "M12 4a8 8 0 1 0 0.01 0z",
-  hollow_circle: "M12 4a8 8 0 1 0 0.01 0z M12 8a4 4 0 1 1 -0.01 0z",
-  i_beam: "M5 3h14v3h-5.5v12H19v3H5v-3h5.5V6H5z",
-  c_beam: "M6 3h12v3H9.5v12H18v3H6z",
-  t_beam: "M4 4h16v3.5h-6.25V20h-3.5V7.5H4z",
-  z_beam: "M5 3h8.5v15H19v3h-8.5V6H5z",
-  l_beam: "M6 3h3.5v14.5H19V21H6z",
-  thin_walled: "M18 4h-8v16h8v-2.2h-5.8V6.2H18z",
-  profile: "M5 3h14v2.5h-5.75v13H19V21H5v-2.5h5.75v-13H5z",
-};
-
-function SectionTab({ state, update, meta, profiles, metals, response, units }: {
-  state: StructuralState; update: Update; meta: ReturnType<typeof shapeMeta>;
+function SectionTab({ state, defaults, update, meta, profiles, metals, response, units }: {
+  state: StructuralState; defaults: StructuralState; update: Update; meta: ReturnType<typeof shapeMeta>;
   profiles: string[]; metals: string[]; response: RunResponse | null; units: UnitSystem;
 }) {
   const shape = state.section.shape;
   const fields = meta.fields[shape] ?? [];
   const small = smallLength(units);
-  const setDim = (name: string, v: unknown) => update((s) => ({ section: { ...s.section, [name]: v } }));
   const errors: Record<string, string> = {};
   if (response && !response.ok) for (const f of response.error.fields ?? []) errors[f.loc[f.loc.length - 1]] = f.msg;
   const customErr = customSectionError(state.section);
   const shown = customErr ? null : response; // walls that are not a valid section are not sent: the warning is in the editor
   const chart = shown?.ok ? shown.charts.find((c) => c.id === "section") : undefined;
-  const customNames = state.customMaterials.map((m) => m.name);
-  const [editing, setEditing] = useState<string | null>(null); // custom material open in the editor, independent of the main material
-  const editName = customNames.includes(editing ?? "") ? editing! : customNames[0];
   const composite = sectionMaterials(state).length > 1;
-  // the custom list is saved as soon as the user edits it (a link opened from someone else does not overwrite it)
-  const editMaterials = (f: (s: StructuralState) => Partial<StructuralState>) =>
-    update((s) => {
-      const p = f(s);
-      if (p.customMaterials) saveCustomMaterials(p.customMaterials);
-      return p;
-    });
-  const pickMaterial = (v: string) => {
-    if (v !== NEW_MATERIAL) return update({ material: v });
-    const added = addCustomMaterial(state.customMaterials); // shortcut: also opens it in the editor
-    setEditing(added.name);
-    editMaterials(() => ({ customMaterials: added.list, material: added.name }));
-  };
-  const newMaterial = () => {
-    const added = addCustomMaterial(state.customMaterials);
-    setEditing(added.name);
-    editMaterials(() => ({ customMaterials: added.list }));
-  };
   const designErr = designError(state);
   const designRes = useToolRun(DESIGN_TOOL, designErr ? null : designInputs(state));
   const wallMaterials = [
-    { value: "", label: "(main)" }, ...metals.map((m) => ({ value: m, label: m })), ...customNames.map((n) => ({ value: n, label: n })),
+    { value: "", label: "(main)" }, ...metals.map((m) => ({ value: m, label: m })), ...state.customMaterials.map((m) => ({ value: m.name, label: m.name })),
   ];
 
   return (
     <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
       <div className="space-y-6">
-      <Card title="Shape and dimensions">
-        <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 xl:grid-cols-4" role="radiogroup" aria-label="Section shape">
-          {meta.shapes.map((s) => (
-            <button key={s} type="button" role="radio" aria-checked={shape === s} data-testid={`shape-${s}`} title={meta.labels[s]}
-              className={cn("flex flex-col items-center gap-1 rounded-xl border p-2 text-[11px] leading-tight transition",
-                shape === s ? "border-primary bg-primary/10 text-primary-ink" : "border-border text-muted hover:border-primary/50 hover:text-ink")}
-              onClick={() => update((st) => ({ section: { ...st.section, shape: s } }))}>
-              <svg viewBox="0 0 24 24" className="h-7 w-7"><path d={SHAPE_ICONS[s] ?? ""} fill="currentColor" fillRule="evenodd" opacity={0.85} /></svg>
-              <span className="text-center">{meta.labels[s] ?? s}</span>
-            </button>
-          ))}
-        </div>
-
-        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2" data-testid="dimension-fields">
-          {fields.map(([name, label]) =>
-            name === "profile" ? (
-              <Select key={name} label={label} value={String(state.section.profile ?? "")} testId="field-profile"
-                options={profiles.map((p) => ({ value: p, label: p }))} onChange={(v) => setDim("profile", v)} />
-            ) : (
-              <NumberInput key={name} label={label} value={state.section[name] as number} conv={small} positive testId={`field-${name}`}
-                error={errors[name]} onChange={(v) => setDim(name, v)} />
-            ),
-          )}
-          <Select label="Material" value={state.material} testId="field-material"
-            options={[...metals.map((m) => ({ value: m, label: m })), ...customNames.map((n) => ({ value: n, label: n })), { value: NEW_MATERIAL, label: "New custom material…" }]}
-            onChange={pickMaterial} />
-        </div>
-        <p className="mt-4 text-xs text-muted">
-          {shape === "thin_walled" ? "Draw the walls' mid-lines below, type each wall's thickness h and pick its material. Axes: x₂ right, x₃ down."
-            : "Only the dimensions this shape uses are shown. Bending about the horizontal axis is the strong axis (Iyy)."}
-        </p>
-      </Card>
-
-      <Card title="Custom materials" aside={
-        <button type="button" className="btn-ghost px-2 py-1 text-xs" data-testid="custom-material-new" onClick={newMaterial}>
-          <Plus className="h-3.5 w-3.5" /> New
-        </button>
-      }>
-        <div className="mb-4 flex flex-wrap gap-1.5" role="tablist" aria-label="Custom materials" data-testid="custom-materials">
-          {customNames.map((n) => (
-            <button key={n} type="button" role="tab" aria-selected={n === editName} data-testid={`material-tab-${n}`}
-              className={cn("rounded-lg border px-2.5 py-1 text-xs transition", n === editName ? "border-primary bg-primary/10 text-primary-ink" : "border-border text-muted hover:border-primary/50 hover:text-ink")}
-              onClick={() => setEditing(n)}>
-              {n}
-            </button>
-          ))}
-        </div>
-        <MaterialsEditor materials={state.customMaterials} selected={editName} library={metals} units={units}
-          onChange={(name, patch) => editMaterials((s) => ({ customMaterials: s.customMaterials.map((m) => (m.name === name ? { ...m, ...patch } : m)) }))}
-          onRename={(from, to) => {
-            if (editName === from) setEditing(to);
-            editMaterials((s) => renameCustomMaterial(s, from, to));
-          }}
-          onDelete={(name) => editMaterials((s) => deleteCustomMaterial(s, name, metals.includes("Steel") ? "Steel" : (metals[0] ?? "Steel")))} />
-        <p className="mt-3 text-xs text-muted">Pick a custom material as the main material above, or per wall in the Custom cross section. Blank f_t / f_c use the yield strength.</p>
-      </Card>
+      <BeamPresetsBar state={state} defaults={defaults} update={update} />
+      <BeamCard state={state} update={update} metals={metals} units={units} />
+      <SectionAlongCard state={state} update={update} meta={meta} />
+      <SectionsCard state={state} update={update} meta={meta} profiles={profiles} units={units} errors={errors} />
 
       {shape === "thin_walled" && (
         <Card title="Custom cross section" aside={
@@ -430,7 +330,7 @@ function SectionTab({ state, update, meta, profiles, metals, response, units }: 
         </Card>
       )}
 
-      <BeamDesignCard state={state} update={update} meta={meta} profiles={profiles} units={units} />
+      <HolesCard state={state} update={update} units={units} />
       </div>
 
       <div className="space-y-6">
