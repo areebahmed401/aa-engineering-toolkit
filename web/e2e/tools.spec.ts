@@ -8,6 +8,10 @@ const schema = JSON.parse(
 ) as { tools: Tool[] };
 
 // Tools whose default inputs use CoolProp's full HEOS library (slow first load in the browser)
+// Tools with no entry of their own (shown inside another page)
+const HIDDEN = new Set(["structural.beam_design"]);
+// Tools that open the structural page, whose heading is the tab title
+const HEADING: Record<string, string> = { "structural.section_properties": "Beam design", "structural.beam_analysis": "Loading" };
 const HEOS_TOOLS = new Set(["thermo.refrigeration_cycle"]);
 // Tools that register charts but return none for their defaults
 const NO_CHARTS = new Set(["thermo.cooling_tower"]);
@@ -29,7 +33,7 @@ test.afterAll(async () => page.close());
 
 test("home lists every registered tool", async () => {
   await page.goto("./#/");
-  for (const tool of schema.tools) {
+  for (const tool of schema.tools.filter((t: { id: string }) => !HIDDEN.has(t.id))) {
     await expect(page.getByRole("main").getByRole("link", { name: tool.name, exact: true })).toBeVisible();
   }
 });
@@ -38,7 +42,7 @@ for (const tool of schema.tools) {
   test(`${tool.id} calculates in the browser`, async () => {
     test.setTimeout(HEOS_TOOLS.has(tool.id) ? 240_000 : 60_000);
     await page.goto(`./#/tool/${tool.id}`);
-    await expect(page.getByRole("heading", { level: 1, name: tool.name })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: HEADING[tool.id] ?? tool.name })).toBeVisible();
     await page.getByTestId("calculate").click();
     await expect(page.getByTestId("results")).toBeVisible({ timeout: HEOS_TOOLS.has(tool.id) ? 200_000 : 45_000 });
     await expect(page.getByTestId("run-error")).toHaveCount(0);

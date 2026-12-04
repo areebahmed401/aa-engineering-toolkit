@@ -265,7 +265,8 @@ describe("shear flow: state and presets", () => {
   it("defaults to the Python channel and builds the tool inputs unchanged", () => {
     expect(defaults.shear.nodes).toEqual([{ x2: 0.05, x3: 0 }, { x2: 0, x3: 0 }, { x2: 0, x3: 0.1 }, { x2: 0.05, x3: 0.1 }]);
     expect(defaults.shear.walls).toEqual([{ i: 0, j: 1, h: 0.002, G: 81e9 }, { i: 1, j: 2, h: 0.002, G: 81e9 }, { i: 2, j: 3, h: 0.002, G: 81e9 }]);
-    expect(shearInputs(defaults)).toEqual(defaults.shear);
+    const { source: _s, x: _x, use_beam_shear: _u, ...drawn } = defaults.shear;
+    expect(shearInputs(defaults)).toEqual(drawn); // the beam-source fields are not sent for a drawn section
     expect(defaults.shear).toMatchObject({ Q2: 0, Q3: 1000, Mt: 0, load_at_shear_centre: true });
   });
 

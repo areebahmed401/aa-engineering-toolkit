@@ -14,6 +14,7 @@ from engtoolkit.materials import Material, custom_material, get_material
 
 from . import charts as _charts
 from .analysis import BeamAnalysisResult, analyze_beam
+from .centreline import centreline
 from .kinematics import PolePlanInputs
 from .loads import DistributedLoad, MomentLoad, PointLoad, support
 from .polplan import PolePlanResult, analyze_pole_plan
@@ -594,8 +595,13 @@ def pole_plan_tool(inp: PolePlanInputs) -> PolePlanResult:
 # ---------------- thin-walled shear flow ----------------
 
 class ShearFlowInputs(BaseModel):
+    source: Literal["drawn", "beam"] = Input("drawn", "", "Section source: drawn walls or the beam design at x")
     nodes: list[NodeInput] = Field(default_factory=_channel_nodes)
     walls: list[WallInput] = Field(default_factory=_channel_walls)
+    # Plain default (not default_factory) so the JSON schema carries it
+    beam: BeamGeometryInputs = Field(default=BeamGeometryInputs(),
+                                     description="Beam design whose section at x is analysed (source = beam)")
+    x: float = Input(0.0, "m", "Position along the beam (source = beam)", ge=0)
     Q2: float = Input(0.0, "N", "Shear force Q2 (+x2)")
     Q3: float = Input(1000.0, "N", "Shear force Q3 (+x3, down)")
     load_at_shear_centre: bool = Input(True, "", "Load acts through the shear centre")
@@ -609,6 +615,29 @@ class ShearFlowInputs(BaseModel):
                reference="RWTH OLS formulary §2: t' = −Q3 S2/J22 (cut open), t0 from ϑ' = 0, Bredt M_t = 2 A t",
                tags=("section", "shear flow", "shear centre", "thin-walled"), custom_page=True)
 def shear_flow_tool(inp: ShearFlowInputs) -> ShearFlowResult:
-    return shear_flow([(n.x2, n.x3) for n in inp.nodes], [(w.i, w.j, w.h, w.G) for w in inp.walls],
-                      Q2=inp.Q2, Q3=inp.Q3, Mt=inp.Mt,
+    if inp.source == "beam":
+        nodes, walls = beam_centreline(inp.beam, inp.x)
+    else:
+        nodes, walls = [(n.x2, n.x3) for n in inp.nodes], [(w.i, w.j, w.h, w.G) for w in inp.walls]
+    return shear_flow(nodes, walls, Q2=inp.Q2, Q3=inp.Q3, Mt=inp.Mt,
                       load_point=None if inp.load_at_shear_centre else (inp.a2, inp.a3))
+
+
+def beam_centreline(beam: BeamGeometryInputs, x: float):
+    """
+    Thin-walled centreline model (nodes, walls [(i, j, h, G)]) of the beam's section at ``x``: the segment's
+    section there (linear taper interpolated), G from the beam material (or a custom wall's own material).
+    """
+    if not 0 <= x <= beam.length:
+        raise ValueError(f"x = {x:g} m lies outside the beam (0 … {beam.length:g} m)")
+    resolve = _resolver(beam)
+    mat = resolve(beam.material)
+    geo = build_geometry(beam, mat, resolve, uniform=True)
+    if any(h.chord(x) > 0 for h in geo.holes):
+        raise ValueError(f"x = {x:g} m lies in a web opening; pick a position outside the openings")
+    sec = geo.section(x)
+    model = centreline(sec, mat.G)
+    if model is None:
+        label = SHAPE_LABELS.get(type(sec).__name__.lower(), sec.name)
+        raise ValueError(f"Shear flow needs a thin-walled section; the section at x = {x:g} m is a {label} (solid)")
+    return model

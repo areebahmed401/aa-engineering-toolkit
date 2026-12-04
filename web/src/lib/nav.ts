@@ -17,8 +17,8 @@ export const NAV: Record<string, GroupConfig[]> = {
     {
       label: "Structural designer",
       items: [
-        structural("section", "1 · Section", "structural.section_properties"),
-        structural("beam", "2 · Beam", "structural.beam_analysis"),
+        structural("section", "1 · Beam design", "structural.section_properties"),
+        structural("beam", "2 · Loading", "structural.beam_analysis"),
         structural("torsion", "3 · Torsion", "structural.torsion"),
         structural("poles", "4 · Pole plan", "structural.pole_plan"),
       ],
@@ -34,6 +34,9 @@ export const NAV: Record<string, GroupConfig[]> = {
     { label: "Validation", items: ["electrical.pybamm_reference"] },
   ],
 };
+
+/** Registered tools that never get a sidebar link (still callable; used inside a custom page). */
+export const HIDDEN_TOOLS = new Set(["structural.beam_design"]);
 
 export type NavItem = { key: string; label: string; to: string };
 export type NavGroup = { label: string; items: NavItem[] };
@@ -63,7 +66,7 @@ export function buildNav(tools: ToolSchema[], query: string): Record<string, Nav
       if (items.length) groups.push({ label: g.label, items });
     }
     const other = tools
-      .filter((t) => t.section === section && !used.has(t.id) && matches(t, q))
+      .filter((t) => t.section === section && !used.has(t.id) && !HIDDEN_TOOLS.has(t.id) && matches(t, q))
       .map((t) => ({ key: t.id, label: t.name, to: `/tool/${t.id}` }));
     if (other.length) groups.push({ label: "Other", items: other });
     if (groups.length) out[section] = { groups, count: groups.reduce((n, g) => n + g.items.length, 0) };

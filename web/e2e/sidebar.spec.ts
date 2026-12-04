@@ -106,7 +106,7 @@ test.describe("sidebar", () => {
     await hoverOpen(page);
     const search = page.getByLabel("Search tools");
     await search.fill("beam");
-    const link = page.getByTestId("sidebar").getByRole("link", { name: "2 · Beam" });
+    const link = page.getByTestId("sidebar").getByRole("link", { name: "2 · Loading" });
     await expect(link).toBeVisible();
     await expect(expandedState(page, "structural")).toHaveAttribute("aria-expanded", "true");
     // search text keeps the overlay open when the pointer leaves
@@ -122,12 +122,12 @@ test.describe("sidebar", () => {
     await load(page, "/");
     await hoverOpen(page);
     await page.getByLabel("Search tools").fill("beam");
-    await page.getByTestId("sidebar").getByRole("link", { name: "2 · Beam" }).click();
+    await page.getByTestId("sidebar").getByRole("link", { name: "2 · Loading" }).click();
     await expect(page).toHaveURL(/#\/structural\?tab=beam/);
     await expect(page.getByTestId("sidebar-overlay")).toHaveCount(0);
     await page.mouse.move(800, 400);
     await hoverOpen(page);
-    await expect(page.getByTestId("sidebar").getByRole("link", { name: "2 · Beam" })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("sidebar").getByRole("link", { name: "2 · Loading" })).toHaveAttribute("aria-current", "page");
   });
 
   test("Escape closes the overlay", async ({ page }) => {

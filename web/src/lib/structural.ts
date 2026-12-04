@@ -38,9 +38,24 @@ export type ShearNode = { x2: number; x3: number };
 /** `material` (library or custom material name, "" or absent = the main material) is used by the Custom cross section only. */
 export type ShearWall = { i: number; j: number; h: number; G: number; material?: string };
 export type ShearGeometry = { nodes: ShearNode[]; walls: ShearWall[] };
+/**
+ * `source` "beam" analyses the beam-design section at `x` (m) instead of the drawn walls; `use_beam_shear` then fills Q3
+ * from the Loading tab's shear force V(x). Neither of the last three is sent for a drawn section.
+ */
 export type ShearValues = ShearGeometry & {
   Q2: number; Q3: number; Mt: number; load_at_shear_centre: boolean; a2: number; a3: number;
+  source: ShearSource; x: number; use_beam_shear: boolean;
 };
+export type ShearSource = "drawn" | "beam";
+/** Beam-design tab: lightweighting opening through the full width; x, spacing along the span, y above the section bottom (m). */
+export type HoleKind = "circle" | "rect";
+export type WebHole = { kind: HoleKind; x: number; y: number; diameter: number; length: number; height: number; count: number; spacing: number };
+/** Dimensions of one span section, laid over the main section (its shape, material and drawn walls always come from there). */
+export type SectionDims = Record<string, unknown>;
+export type SpanSegment = { x_start: number; x_end: number; tapered: boolean; start: SectionDims; end: SectionDims };
+export type DesignMode = "taper" | "segments";
+/** Section along the span: off (`varies` false) = the main section everywhere; holes apply either way. */
+export type DesignValues = { varies: boolean; mode: DesignMode; taperEnd: SectionDims; segments: SpanSegment[]; holes: WebHole[] };
 /** User-defined material (SI) with a unique name; f_t / f_c null = the yield strength. */
 export type CustomMaterial = {
   name: string; E: number; nu: number; rho: number; yield_strength: number; f_t: number | null; f_c: number | null;
@@ -54,6 +69,7 @@ export const NEW_MATERIAL = "__new_material__";
 /** Everything the page edits: the section and materials (with the custom ones) are shared by the first three tabs. */
 export type StructuralState = {
   section: SectionValues; material: string; customMaterials: CustomMaterial[]; beam: BeamValues; torsion: TorsionValues; poles: PoleModel; shear: ShearValues;
+  design: DesignValues;
 };
 
 const positiveOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
@@ -259,7 +275,7 @@ export function sectionInputs(s: StructuralState): Record<string, unknown> {
 }
 
 export function beamInputs(s: StructuralState): Record<string, unknown> {
-  return { section: sectionObject(s), ...materialInputs(s), ...s.beam };
+  return { section: sectionObject(s), ...materialInputs(s), ...s.beam, ...designExtras(s) };
 }
 
 /**
@@ -283,9 +299,11 @@ export function polesInputs(s: StructuralState): Record<string, unknown> {
   return { ...toolInputs(s.poles) };
 }
 
-/** The shear-flow tab has its own drawn thin-walled section. */
+/** The shear-flow tab has its own drawn thin-walled section, or takes the beam-design section at x. */
 export function shearInputs(s: StructuralState): Record<string, unknown> {
-  return { ...s.shear };
+  const { source, x, use_beam_shear: _u, nodes, walls, ...loads } = s.shear;
+  if (source !== "beam") return { nodes, walls, ...loads };
+  return { ...loads, source: "beam", beam: beamGeometry(s), x: Math.min(Math.max(x, 0), s.beam.length) };
 }
 
 /** Page defaults from the tools' schema defaults. */
@@ -293,7 +311,7 @@ export function defaultState(
   sectionDefaults: Record<string, unknown>, beamDefaults: Record<string, unknown>, torsionDefaults: Record<string, unknown> = {},
   poles: PoleModel = DEFAULT_POLE_MODEL,
 ): StructuralState {
-  const { section, material, custom_material: _bc, custom_materials: beamCustoms, ...beam } = beamDefaults;
+  const { section, material, custom_material: _bc, custom_materials: beamCustoms, span_sections: _ss, web_holes: _wh, ...beam } = beamDefaults;
   const { section: _s, material: _m, custom_material: _c, custom_materials: _cs, ...torsion } = torsionDefaults;
   return {
     section: { ...(section as SectionValues) },
@@ -303,6 +321,7 @@ export function defaultState(
     torsion: torsionFromSchema(torsion),
     poles,
     shear: defaultShear(),
+    design: defaultDesign(),
   };
 }
 
@@ -321,6 +340,7 @@ export function mergeState(defaults: StructuralState, partial: Record<string, un
     torsion: mergeTorsion(defaults.torsion, p.torsion),
     poles: normalizeModel(p.poles) ?? defaults.poles,
     shear: { ...defaults.shear, ...(p.shear ?? {}) },
+    design: normalizeDesign(p.design, defaults.design),
   };
 }
 
@@ -345,6 +365,7 @@ export function stateDiff(state: StructuralState, defaults: StructuralState): Re
   if (JSON.stringify(state.poles) !== JSON.stringify(defaults.poles)) out.poles = state.poles;
   const shear = diff(state.shear as unknown as Record<string, unknown>, defaults.shear as unknown as Record<string, unknown>);
   if (Object.keys(shear).length) out.shear = shear;
+  if (JSON.stringify(state.design) !== JSON.stringify(defaults.design)) out.design = state.design;
   return out;
 }
 
@@ -714,7 +735,7 @@ export function shearPreset(id: string): ShearGeometry {
 }
 
 export function defaultShear(): ShearValues {
-  return { ...shearPreset("channel"), Q2: 0, Q3: 1000, Mt: 0, load_at_shear_centre: true, a2: 0, a3: 0 };
+  return { ...shearPreset("channel"), Q2: 0, Q3: 1000, Mt: 0, load_at_shear_centre: true, a2: 0, a3: 0, source: "drawn", x: 0.5, use_beam_shear: true };
 }
 
 /** Number of connected components of the wall graph (union-find). */
@@ -1173,4 +1194,158 @@ export function partStresses(parts: StressPart[], sigmaTop: number, yNeutral: nu
   const d = yNeutral - topPart.y_max;
   const k = Math.abs(d) > 1e-12 && topPart.n !== 0 ? sigmaTop / (topPart.n * d) : 0;
   return parts.map((part) => ({ part, top: part.n * k * (yNeutral - part.y_max), bottom: part.n * k * (yNeutral - part.y_min) }));
+}
+
+// ---------------- beam design: section along the span, lightweighting holes ----------------
+
+export const DESIGN_TOOL = "structural.beam_design";
+
+export function defaultDesign(): DesignValues {
+  return { varies: false, mode: "taper", taperEnd: {}, segments: [], holes: [] };
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const finite = (v: unknown, fallback: number): number => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
+
+/** Design state from a (possibly partial) decoded link; malformed entries fall back to the defaults. */
+export function normalizeDesign(v: unknown, defaults: DesignValues): DesignValues {
+  if (!isObj(v)) return defaults;
+  const segments = Array.isArray(v.segments)
+    ? v.segments.filter(isObj).map((g) => ({
+      x_start: finite(g.x_start, 0), x_end: finite(g.x_end, 0), tapered: g.tapered === true,
+      start: isObj(g.start) ? g.start : {}, end: isObj(g.end) ? g.end : {},
+    }))
+    : defaults.segments;
+  const holes = Array.isArray(v.holes)
+    ? v.holes.filter(isObj).map((h): WebHole => ({
+      kind: h.kind === "rect" ? "rect" : "circle", x: finite(h.x, 0), y: finite(h.y, 0.1), diameter: finite(h.diameter, 0.05),
+      length: finite(h.length, 0.1), height: finite(h.height, 0.05), count: Math.max(1, Math.round(finite(h.count, 1))), spacing: finite(h.spacing, 0),
+    }))
+    : defaults.holes;
+  return {
+    varies: typeof v.varies === "boolean" ? v.varies : defaults.varies,
+    mode: v.mode === "segments" || v.mode === "taper" ? v.mode : defaults.mode,
+    taperEnd: isObj(v.taperEnd) ? v.taperEnd : defaults.taperEnd,
+    segments, holes,
+  };
+}
+
+/** Profiles and drawn walls cannot taper: only constant segments. */
+export const canTaper = (shape: string): boolean => shape !== "profile" && shape !== "thin_walled";
+
+/** The main section's own dimensions (no shape or drawn walls), as a starting point for a span section. */
+export function sectionDims(section: SectionValues): SectionDims {
+  const { shape: _s, nodes: _n, walls: _w, ...dims } = section;
+  return { ...dims };
+}
+
+/** Main section with `dims` laid over it. */
+function withDims(main: SectionValues, dims: SectionDims): SectionValues {
+  return { ...main, ...sectionDims({ ...dims, shape: main.shape }) };
+}
+
+/** Tapered (`varies continuously`) only when the user chose it and the shape can taper; otherwise segments. */
+export const designMode = (s: StructuralState): DesignMode => (s.design.mode === "taper" && canTaper(s.section.shape) ? "taper" : "segments");
+
+/** span_sections of the tools: empty for a constant beam. */
+export function spanSections(s: StructuralState): Record<string, unknown>[] {
+  const d = s.design;
+  if (!d.varies) return [];
+  const main = sectionObject(s);
+  if (designMode(s) === "taper") return [{ x_start: 0, x_end: s.beam.length, start: main, end: withDims(main, d.taperEnd) }];
+  const taper = canTaper(main.shape);
+  return d.segments.map((g) => ({
+    x_start: g.x_start, x_end: g.x_end, start: withDims(main, g.start), end: g.tapered && taper ? withDims(main, g.end) : null,
+  }));
+}
+
+/** span_sections and web_holes, only when there are any (a constant beam without holes sends today's inputs). */
+function designExtras(s: StructuralState): Record<string, unknown> {
+  const span = spanSections(s);
+  return { ...(span.length ? { span_sections: span } : {}), ...(s.design.holes.length ? { web_holes: s.design.holes } : {}) };
+}
+
+/** BeamGeometryInputs: section, materials, span, span sections and holes. */
+export function beamGeometry(s: StructuralState): Record<string, unknown> {
+  return { section: sectionObject(s), ...materialInputs(s), length: s.beam.length, ...designExtras(s) };
+}
+
+/** Inputs of structural.beam_design (property table at x). */
+export function designInputs(s: StructuralState, x = 0): Record<string, unknown> {
+  return { ...beamGeometry(s), x: Math.min(Math.max(x, 0), s.beam.length) };
+}
+
+/** Segments must run in order and cover 0 … L without gaps or overlaps; message or null. */
+export function segmentError(segments: SpanSegment[], L: number): string | null {
+  if (!segments.length) return "Add at least one segment.";
+  const tol = 1e-9 * Math.max(1, Math.abs(L));
+  for (let k = 0; k < segments.length; k++) {
+    const g = segments[k];
+    if (!(g.x_end > g.x_start)) return `Segment ${k + 1}: the end must lie after the start.`;
+    if (k === 0 && Math.abs(g.x_start) > tol) return "The first segment must start at x = 0.";
+    if (k > 0) {
+      const prev = segments[k - 1].x_end;
+      if (g.x_start > prev + tol) return `Gap between segments ${k} and ${k + 1}: segment ${k + 1} must start where segment ${k} ends.`;
+      if (g.x_start < prev - tol) return `Segments ${k} and ${k + 1} overlap: segment ${k + 1} must start where segment ${k} ends.`;
+    }
+  }
+  if (Math.abs(segments[segments.length - 1].x_end - L) > tol) return "The last segment must end at the span L.";
+  return null;
+}
+
+/** Problems of the beam geometry the client can see (drawn section, segment coverage); message or null. */
+export function designError(s: StructuralState): string | null {
+  if (!(s.beam.length > 0)) return "The span L must be positive.";
+  const custom = customSectionError(s.section);
+  if (custom) return custom;
+  return s.design.varies && designMode(s) === "segments" ? segmentError(s.design.segments, s.beam.length) : null;
+}
+
+/** Segments with one more: the last one split at its middle (or one segment 0 … L when there are none). */
+export function addSegment(segments: SpanSegment[], L: number, dims: SectionDims): SpanSegment[] {
+  if (!segments.length) return [{ x_start: 0, x_end: L, tapered: false, start: { ...dims }, end: { ...dims } }];
+  const last = segments[segments.length - 1];
+  const mid = Number(((last.x_start + last.x_end) / 2).toPrecision(12));
+  return [...segments.slice(0, -1), { ...last, x_end: mid }, { ...last, x_start: mid, start: { ...last.start }, end: { ...last.end } }];
+}
+
+/** Segments without number k; its neighbour takes over its length so the span stays covered. */
+export function removeSegment(segments: SpanSegment[], k: number): SpanSegment[] {
+  const out = segments.filter((_, j) => j !== k);
+  if (!out.length) return out;
+  const g = segments[k];
+  if (k === 0) out[0] = { ...out[0], x_start: g.x_start };
+  else out[k - 1] = { ...out[k - 1], x_end: g.x_end };
+  return out;
+}
+
+/** Linear interpolation of `ys` over ascending `xs` at x (clamped to the ends). */
+export function interpAt(x: number, xs: number[], ys: number[]): number {
+  if (!xs.length || xs.length !== ys.length) return NaN;
+  if (x <= xs[0]) return ys[0];
+  if (x >= xs[xs.length - 1]) return ys[ys.length - 1];
+  let k = 1;
+  while (xs[k] < x) k++;
+  const x0 = xs[k - 1];
+  const x1 = xs[k];
+  return x1 === x0 ? ys[k] : ys[k - 1] + ((ys[k] - ys[k - 1]) * (x - x0)) / (x1 - x0);
+}
+
+/**
+ * Q3 of structural.shear_flow (+x3 down, on the positive cut face) from the beam_analysis shear force V at x.
+ * beam_analysis: V from a left free body (V = R_A − loads left of the cut, V = dM/dx with sagging M positive), so the
+ * force the right part exerts on the left part's positive face is V downward, i.e. +x3: Q3 = +V.
+ */
+export function beamShearQ3(x: number, xInternal: number[], shear: number[]): number {
+  return interpAt(x, xInternal, shear);
+}
+
+/** The thin-walled model structural.shear_flow analysed (nodes_used [[x2, x3]], walls_used [[i, j, h]]); null if absent. */
+export function parseUsedModel(fields: { name: string; value: unknown }[]): ShearGeometry | null {
+  const f = Object.fromEntries(fields.map((x) => [x.name, x.value]));
+  if (!Array.isArray(f.nodes_used) || !Array.isArray(f.walls_used) || !f.walls_used.length) return null;
+  const nodes = (f.nodes_used as unknown[]).map((p) => (Array.isArray(p) ? { x2: numOr(p[0]), x3: numOr(p[1]) } : { x2: NaN, x3: NaN }));
+  const walls = (f.walls_used as unknown[]).filter(Array.isArray)
+    .map((w) => ({ i: numOr((w as unknown[])[0]), j: numOr((w as unknown[])[1]), h: numOr((w as unknown[])[2]), G: SHEAR_G }));
+  return { nodes, walls };
 }

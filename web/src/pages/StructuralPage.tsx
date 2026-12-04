@@ -14,6 +14,7 @@ import { ShearFlowEditor } from "../components/ShearFlowEditor";
 import { PolePlanPanel } from "../components/PolePlanPanel";
 import { SectionDrawing } from "../components/SectionDrawing";
 import { StressSection } from "../components/StressSection";
+import { BeamDesignCard, BeamPreviewCard, useToolRun } from "./BeamDesignControls";
 import { ShearFlowTab } from "./ShearFlowTab";
 import { TorsionTab } from "./TorsionTab";
 import { Card, ErrorBox, smallLength, stressConv, unitConv } from "./structuralShared";
@@ -24,7 +25,7 @@ import { download, markdownReport } from "../lib/report";
 import { hasMembers, parsePoleResult, poleReportExtra } from "../lib/polplan";
 import { defaultValues, fieldsFromSchema } from "../lib/schema";
 import {
-  addCustomMaterial, BEAM_TOOL, beamInputs, customSectionError, defaultState, deleteCustomMaterial, determinacy, fromToolInputs, hasRemovedShape, isComposite, LOAD_UNITS,
+  addCustomMaterial, BEAM_TOOL, beamInputs, customSectionError, defaultState, deleteCustomMaterial, DESIGN_TOOL, designError, designInputs, determinacy, fromToolInputs, hasRemovedShape, isComposite, LOAD_UNITS,
   loadCustomMaterials, loadErrors, mergeState, NEW_MATERIAL, parseStressParts, renameCustomMaterial, SECTION_TOOL, POLE_TOOL, polesInputs, saveCustomMaterials, sectionInputs,
   sectionLabel, sectionMaterials, shapeMeta, shearError, shearInputs, SHEAR_TOOL, stateDiff, stressAt, SUPPORTS, thinWalledGeometry, TORSION_TOOL, torsionError,
   torsionInputs, type BeamValues, type FbdFormat, type Load, type LoadKind, type Reactions, type StructuralState, type SupportKind,
@@ -37,7 +38,9 @@ type Tab = "section" | "beam" | "torsion" | "poles" | "shear";
 const TABS: Tab[] = ["section", "beam", "torsion", "poles", "shear"];
 const TOOL_OF: Record<Tab, string> = { section: SECTION_TOOL, beam: BEAM_TOOL, torsion: TORSION_TOOL, poles: POLE_TOOL, shear: SHEAR_TOOL };
 const TAB_OF: Record<string, Tab> = { [SECTION_TOOL]: "section", [BEAM_TOOL]: "beam", [TORSION_TOOL]: "torsion", [POLE_TOOL]: "poles", [SHEAR_TOOL]: "shear" };
-const TAB_LABEL: Record<Tab, string> = { section: "1 · Section", beam: "2 · Beam", torsion: "3 · Torsion", poles: "4 · Pole plan", shear: "5 · Shear flow" };
+const TAB_LABEL: Record<Tab, string> = { section: "1 · Beam design", beam: "2 · Loading", torsion: "3 · Torsion", poles: "4 · Pole plan", shear: "5 · Shear flow" };
+/** Page heading per tab where it differs from the tool's name. */
+const TAB_TITLE: Partial<Record<Tab, string>> = { section: "Beam design", beam: "Loading" };
 
 /** Tools that open this page instead of the generic form. */
 export const STRUCTURAL_PAGE_TOOLS = new Set(Object.keys(TAB_OF));
@@ -142,11 +145,11 @@ export function StructuralPage() {
     if (!state) return true;
     if (tab === "beam") {
       return determinacy(state.beam.left_support, state.beam.right_support).status === "mechanism"
-        || Object.keys(loadErrors(state.beam)).length > 0 || !(state.beam.length > 0) || customSectionError(state.section) !== null;
+        || Object.keys(loadErrors(state.beam)).length > 0 || designError(state) !== null;
     }
     if (tab === "torsion") return torsionError(state.torsion, state.shear, state.section.shape, state.section) !== null;
     if (tab === "poles") return !hasMembers(state.poles);
-    if (tab === "shear") return shearError(state.shear) !== null;
+    if (tab === "shear") return (state.shear.source === "beam" ? designError(state) : shearError(state.shear)) !== null;
     return customSectionError(state.section) !== null;
   }, [state, tab]);
 
@@ -213,7 +216,7 @@ export function StructuralPage() {
         </div>
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="space-y-1">
-            <h1 className="text-2xl font-bold tracking-tight">{tool.name}</h1>
+            <h1 className="text-2xl font-bold tracking-tight">{TAB_TITLE[tab] ?? tool.name}</h1>
             <p className="max-w-3xl text-muted">{tool.description}</p>
           </div>
           <div className="flex rounded-xl border border-border bg-surface p-1 text-sm" role="tablist">
@@ -245,7 +248,8 @@ export function StructuralPage() {
             ? <TorsionTab state={state} update={update} response={response} units={units} onEditSection={() => setTab("section")} onEditShear={() => setTab("shear")} />
             : tab === "poles"
               ? <PolesTab state={state} update={update} response={blocked ? null : response} stale={stale} blocked={blocked} />
-              : <ShearFlowTab state={state} update={update} response={response} units={units} />}
+              : <ShearFlowTab state={state} update={update} response={response} units={units}
+                beamResponse={stored.beam && stored.beam.key === JSON.stringify(beamInputs(state)) ? stored.beam.res : null} />}
 
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className="btn-primary" disabled={busy || blocked} data-testid="calculate" onClick={() => void calculate(tab, state)}>
@@ -346,6 +350,8 @@ function SectionTab({ state, update, meta, profiles, metals, response, units }: 
     setEditing(added.name);
     editMaterials(() => ({ customMaterials: added.list }));
   };
+  const designErr = designError(state);
+  const designRes = useToolRun(DESIGN_TOOL, designErr ? null : designInputs(state));
   const wallMaterials = [
     { value: "", label: "(main)" }, ...metals.map((m) => ({ value: m, label: m })), ...customNames.map((n) => ({ value: n, label: n })),
   ];
@@ -423,7 +429,11 @@ function SectionTab({ state, update, meta, profiles, metals, response, units }: 
             snapChoices={units === "SI" ? SNAP_SI : SNAP_IMPERIAL} error={customErr} hideG materialOptions={wallMaterials} />
         </Card>
       )}
+
+      <BeamDesignCard state={state} update={update} meta={meta} profiles={profiles} units={units} />
       </div>
+
+      <div className="space-y-6">
 
       <Card title={shown?.ok ? `Section · ${String(fieldMap(shown.result.fields).designation?.value ?? "")}` : "Section"}>
         {customErr && <p className="text-sm text-muted" data-testid="poly-incomplete">{customErr} Finish drawing to see the section properties.</p>}
@@ -443,6 +453,9 @@ function SectionTab({ state, update, meta, profiles, metals, response, units }: 
           </p>
         )}
       </Card>
+
+      <BeamPreviewCard response={designRes} error={designErr} units={units} />
+      </div>
     </div>
   );
 }
@@ -503,17 +516,24 @@ function BeamTab({ state, update, response, units, onEditSection }: {
     ? { Ay: r.Ay?.value as number | null, MA: r.MA?.value as number | null, By: r.By?.value as number | null, MB: r.MB?.value as number | null }
     : null;
   const sectionName = sectionLabel(state.section);
-  const customErr = customSectionError(state.section);
+  const geoErr = designError(state);
+  const varying = state.design.varies || state.design.holes.length > 0;
 
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-        <Card title="Beam" aside={
+        <Card title="Loading" aside={
           <button type="button" className="text-xs text-primary-ink hover:underline" onClick={onEditSection}>
-            Section: <span className="font-medium capitalize">{sectionName}</span> · {sectionMaterials(state).join(" / ")} (edit)
+            Section: <span className="font-medium capitalize">{sectionName}</span>{varying ? " (varies along the beam)" : ""} · {sectionMaterials(state).join(" / ")} (edit)
           </button>}>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <NumberInput label="Span L" value={beam.length} conv={span} positive testId="field-length" onChange={(v) => setBeam({ length: v ?? 0 })} />
+            <div>
+              <span className="label">Span L</span>
+              <button type="button" className="input text-left" data-testid="loading-length" onClick={onEditSection} title="Edit the span in tab 1 · Beam design">
+                <span className="font-mono">{formatNumber(span.fromSI(beam.length), 4)} {span.unit}</span>
+                <span className="ml-2 text-xs text-primary-ink">edit in Beam design</span>
+              </button>
+            </div>
             <div>
               <span className="label">Beam theory</span>
               <div className="flex rounded-lg border border-border p-0.5 text-xs" role="group" aria-label="Beam theory">
@@ -592,8 +612,8 @@ function BeamTab({ state, update, response, units, onEditSection }: {
         </Card>
       </div>
 
-      {customErr && <p className="text-sm text-fail" data-testid="beam-section-error">{customErr} Edit the section in tab 1.</p>}
-      <BeamResults response={det.status === "mechanism" || customErr ? null : response} units={units} />
+      {geoErr && <p className="text-sm text-fail" data-testid="beam-section-error">{geoErr} Edit the beam in tab 1.</p>}
+      <BeamResults response={det.status === "mechanism" || geoErr ? null : response} units={units} />
     </div>
   );
 }

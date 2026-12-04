@@ -33,6 +33,7 @@ const TABLE: Record<string, Record<UnitSystem, Conv>> = {
   "m^6": { SI: lin("cm⁶", 1e-12), Imperial: lin("in⁶", 6.9286e-11) },
   "m^3/s": { SI: lin("m³/h", 1 / 3600), Imperial: lin("gpm", 6.30901964e-5) },
   "m^3/kg": { SI: same("m³/kg"), Imperial: lin("ft³/lb", 0.06242796) },
+  kg: { SI: same("kg"), Imperial: lin("lb", 0.45359237) },
   "kg/s": { SI: same("kg/s"), Imperial: lin("lb/s", 0.45359237) },
   "kg/m^3": { SI: same("kg/m³"), Imperial: lin("lb/ft³", 16.01846337) },
   "kg/m": { SI: same("kg/m"), Imperial: lin("lb/ft", 1.48816394) },
