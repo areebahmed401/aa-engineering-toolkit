@@ -1,13 +1,13 @@
 // Downloadable reports: Markdown summary of a calculation and CSV for tables.
 import type { FieldSpec } from "./schema";
 import type { ResultField, ToolSchema } from "./types";
-import { displayUnit, formatNumber, toDisplay, type UnitSystem } from "./units";
+import { displayUnit, formatNumber, toDisplay, unitsLabel, type Units } from "./units";
 
-function displayValue(value: unknown, unit: string, system: UnitSystem): string {
+function displayValue(value: unknown, unit: string, system: Units): string {
   return typeof value === "number" ? formatNumber(toDisplay(value, unit, system)) : formatNumber(value);
 }
 
-function inputRows(fields: FieldSpec[], values: Record<string, unknown>, system: UnitSystem, prefix = ""): string[] {
+function inputRows(fields: FieldSpec[], values: Record<string, unknown>, system: Units, prefix = ""): string[] {
   const rows: string[] = [];
   for (const f of fields) {
     const v = values[f.name];
@@ -30,7 +30,7 @@ export function markdownReport(opts: {
   fields: FieldSpec[];
   values: Record<string, unknown>;
   results: ResultField[];
-  system: UnitSystem;
+  system: Units;
   version: string;
   link: string;
 }): string {
@@ -41,7 +41,7 @@ export function markdownReport(opts: {
   return [
     `# ${tool.name}`,
     "",
-    `*AA Engineering Toolkit v${version} · ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC · ${system} units*`,
+    `*AA Engineering Toolkit v${version} · ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC · ${unitsLabel(system)} units*`,
     "",
     tool.description,
     "",

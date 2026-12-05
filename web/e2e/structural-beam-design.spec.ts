@@ -27,7 +27,7 @@ test("constant beam: unchanged inputs, preview with mass, Loading as before", as
   // default cantilever, 10 kN at x = 1 m: R_A = 10 kN
   await page.getByTestId("tab-beam").click();
   await expect(page.getByRole("heading", { level: 1, name: "Loading" })).toBeVisible();
-  await expect(page.getByTestId("loading-length")).toContainText("2 m");
+  await expect(page.getByTestId("loading-length")).toContainText("2000 mm");
   await expect(page.getByTestId("result-Ay")).toContainText("10");
   await expect(page.getByTestId("run-error")).toHaveCount(0);
 });
@@ -41,19 +41,19 @@ test("segments with a taper and a hole reach the Loading tab", async () => {
   await expect(page.getByTestId("segment-0-shape")).toHaveValue("i_beam");
   await expect(page.getByTestId("dimension-fields")).toHaveCount(0);
   await page.getByTestId("design-segment-count").fill("2");
-  await expect(page.getByTestId("segment-1-x_start")).toHaveValue("1");
+  await expect(page.getByTestId("segment-1-x_start")).toHaveValue("1000");
   await page.getByTestId("segment-1-tapered").check();
   await page.getByTestId("segment-1-end-height").fill("100"); // clear web height 200 → 100 mm
   await page.getByTestId("design-add-hole").click();
-  await page.getByTestId("hole-0-x").fill("0.5");
+  await page.getByTestId("hole-0-x").fill("500");
   await expect(page.getByTestId("design-segment-error")).toHaveCount(0);
   await expect(page.getByTestId("beam-preview")).toBeVisible();
   await expect(page.getByTestId("run-error")).toHaveCount(0);
 
   // a gap is caught before Python
-  await page.getByTestId("segment-1-x_start").fill("1.2");
+  await page.getByTestId("segment-1-x_start").fill("1200");
   await expect(page.getByTestId("design-segment-error")).toContainText("Gap between segments 1 and 2");
-  await page.getByTestId("segment-1-x_start").fill("1");
+  await page.getByTestId("segment-1-x_start").fill("1000");
   await expect(page.getByTestId("design-segment-error")).toHaveCount(0);
 
   await page.getByTestId("tab-beam").click();
@@ -66,22 +66,22 @@ test("segments with a taper and a hole reach the Loading tab", async () => {
 test("shear flow takes the beam-design section at x, with Q3 from the Loading tab", async () => {
   await page.getByTestId("tab-shear").click();
   await page.getByTestId("shear-source-beam").click();
-  await page.getByTestId("shear-x-value").fill("0.25");
+  await page.getByTestId("shear-x-value").fill("250");
   await expect(page.getByTestId("shear-beam-side")).toBeVisible();
   // cantilever: V = R_A = 10 kN left of the load → Q3 = +10 kN (x3 down)
   await expect(page.getByTestId("shear-beam-q3")).toContainText("V(x");
-  await expect(page.getByTestId("shear-Q3")).toHaveValue("10000");
+  await expect(page.getByTestId("shear-Q3")).toHaveValue("10");
   await expect(page.getByTestId("shear-used-section")).toBeVisible();
   await expect(page.getByTestId("results")).toBeVisible();
   await expect(page.getByTestId("run-error")).toHaveCount(0);
 
   // the user's own Q3
   await page.getByTestId("shear-use-beam").uncheck();
-  await page.getByTestId("shear-Q3").fill("500");
-  await expect(page.getByTestId("shear-Q3")).toHaveValue("500");
+  await page.getByTestId("shear-Q3").fill("5");
+  await expect(page.getByTestId("shear-Q3")).toHaveValue("5");
 
   // x inside the hole at 0.5 m: the tool's error is shown
-  await page.getByTestId("shear-x-value").fill("0.5");
+  await page.getByTestId("shear-x-value").fill("500");
   await expect(page.getByTestId("run-error")).toBeVisible();
 
   // back to the drawn section: the editor returns
@@ -93,10 +93,10 @@ test("a preset restores the span, the segments and the loads", async () => {
   await page.goto("./#/");
   await page.evaluate(() => localStorage.clear());
   await page.goto("./#/structural?tab=section");
-  await page.getByTestId("field-length").fill("3");
+  await page.getByTestId("field-length").fill("3000");
   await page.getByTestId("design-mode-segments").click();
   await page.getByTestId("design-segment-count").fill("2");
-  await expect(page.getByTestId("segment-1-x_start")).toHaveValue("1.5");
+  await expect(page.getByTestId("segment-1-x_start")).toHaveValue("1500");
   await page.getByTestId("segment-1-shape").selectOption("rectangular_tube");
 
   await page.getByTestId("tab-beam").click();
@@ -110,16 +110,16 @@ test("a preset restores the span, the segments and the loads", async () => {
   await expect(page.getByTestId("preset-select")).toHaveValue("test preset");
 
   // change the setup, then load the preset back
-  await page.getByTestId("field-length").fill("5");
+  await page.getByTestId("field-length").fill("5000");
   await page.getByTestId("design-mode-constant").click();
   await expect(page.getByTestId("segment-1")).toHaveCount(0);
   await page.getByTestId("preset-select").selectOption("");
   await page.getByTestId("preset-select").selectOption("test preset");
-  await expect(page.getByTestId("field-length")).toHaveValue("3");
+  await expect(page.getByTestId("field-length")).toHaveValue("3000");
   await expect(page.getByTestId("design-mode-segments")).toHaveAttribute("aria-checked", "true");
   await expect(page.getByTestId("segment-1-shape")).toHaveValue("rectangular_tube");
   await page.getByTestId("tab-beam").click();
-  await expect(page.getByTestId("loading-length")).toContainText("3 m");
+  await expect(page.getByTestId("loading-length")).toContainText("3000 mm");
   await expect(page.getByTestId("load-1-kind")).toHaveValue("moment");
 
   // saving under the same name asks first
@@ -143,7 +143,7 @@ test("each segment can be a Custom cross section with its own drawing", async ()
   await page.getByTestId("design-mode-segments").click();
   await page.getByTestId("design-segment-count").fill("2");
   const seg = page.getByTestId("segment-1");
-  await expect(seg.getByTestId("segment-1-x_start")).toHaveValue("1");
+  await expect(seg.getByTestId("segment-1-x_start")).toHaveValue("1000");
 
   // a Custom cross section is offered for every segment; it starts as a copy of the main drawing and has its own editor
   await seg.getByTestId("segment-1-shape").selectOption("circle");
@@ -183,11 +183,11 @@ test("each segment can be a Custom cross section with its own drawing", async ()
   });
   await page.getByTestId("tab-shear").click();
   await page.getByTestId("shear-source-beam").click();
-  await page.getByTestId("shear-x-value").fill("1.5");
+  await page.getByTestId("shear-x-value").fill("1500");
   await expect(page.getByTestId("results")).toBeVisible();
   await expect(page.getByTestId("run-error")).toHaveCount(0);
   await expect.poll(aspect).toBeCloseTo(1, 1); // segment 2: 100 x 100 mm
-  await page.getByTestId("shear-x-value").fill("0.5");
+  await page.getByTestId("shear-x-value").fill("500");
   await expect.poll(aspect).toBeCloseTo(0.5, 1); // segment 1: the main channel, 50 x 100 mm
   await expect(page.getByTestId("run-error")).toHaveCount(0);
 });

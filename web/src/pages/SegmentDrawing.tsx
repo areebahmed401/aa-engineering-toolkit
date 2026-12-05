@@ -2,18 +2,15 @@
 // independent of the main section and of the other segments. Collapsible, open the first time.
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useState } from "react";
-import { modulusConv } from "../components/MaterialsEditor";
 import { ShearFlowEditor } from "../components/ShearFlowEditor";
 import { useEngine } from "../lib/engine";
 import { segmentGeometry, shearError, type ShearGeometry, type StructuralState } from "../lib/structural";
-import type { UnitSystem } from "../lib/units";
+import type { Units } from "../lib/units";
 import type { Update } from "./BeamDesignControls";
-import { smallLength } from "./structuralShared";
+import { snapChoices, unitConv } from "./structuralShared";
 
-const SNAP_SI = [0.001, 0.002, 0.005, 0.01, 0.02];
-const SNAP_IMPERIAL = [0.00127, 0.00254, 0.00635, 0.0127, 0.0254]; // 0.05, 0.1, 0.25, 0.5, 1 in
 
-export function SegmentDrawing({ state, k, update, units }: { state: StructuralState; k: number; update: Update; units: UnitSystem }) {
+export function SegmentDrawing({ state, k, update, units }: { state: StructuralState; k: number; update: Update; units: Units }) {
   const { choices } = useEngine();
   const [open, setOpen] = useState(true);
   const geometry = segmentGeometry(state, k);
@@ -32,8 +29,8 @@ export function SegmentDrawing({ state, k, update, units }: { state: StructuralS
       </button>
       {open && (
         <div className="border-t border-border p-3">
-          <ShearFlowEditor value={geometry} onChange={setDrawing} centroid={null} lengthConv={smallLength(units)} modulusConv={modulusConv(units)}
-            snapChoices={units === "SI" ? SNAP_SI : SNAP_IMPERIAL} error={shearError(geometry)} hideG materialOptions={materialOptions} />
+          <ShearFlowEditor value={geometry} onChange={setDrawing} centroid={null} lengthConv={unitConv("m", units)} modulusConv={unitConv("Pa", units)}
+            snapChoices={snapChoices(units)} error={shearError(geometry)} hideG materialOptions={materialOptions} />
         </div>
       )}
     </div>

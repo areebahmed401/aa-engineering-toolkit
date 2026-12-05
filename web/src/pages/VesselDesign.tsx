@@ -13,6 +13,7 @@ import { usePrefs } from "../lib/prefs";
 import { download, markdownReport } from "../lib/report";
 import { defaultValues, fieldsFromSchema, type FieldSpec } from "../lib/schema";
 import type { ResultField, RunResponse } from "../lib/types";
+import type { Units } from "../lib/units";
 import { decodeInputs, encodeInputs } from "../lib/urlState";
 import { field, vesselReportSections, withUnit, type VesselCheck, type VesselPart } from "../lib/vessel";
 
@@ -273,7 +274,7 @@ function StatusBanner({ status }: { status: string | undefined }) {
   );
 }
 
-function Summary({ result, units }: { result: ResultField[]; units: "SI" | "Imperial" }) {
+function Summary({ result, units }: { result: ResultField[]; units: Units }) {
   const checks = field<VesselCheck[]>(result, "checks") ?? [];
   return (
     <div className="space-y-3">
@@ -302,7 +303,7 @@ function Summary({ result, units }: { result: ResultField[]; units: "SI" | "Impe
   );
 }
 
-function ResultsStep({ response, units, onReport }: { response: RunResponse | null; units: "SI" | "Imperial"; onReport: () => void }) {
+function ResultsStep({ response, units, onReport }: { response: RunResponse | null; units: Units; onReport: () => void }) {
   if (!response?.ok) return <p className="text-sm text-muted">Press Calculate vessel to size the shell, heads and nozzles.</p>;
   const result = response.result.fields;
   const checks = field<VesselCheck[]>(result, "checks") ?? [];

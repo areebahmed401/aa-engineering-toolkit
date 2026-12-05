@@ -12,9 +12,9 @@ import {
   type StructuralState, type TorsionResult, type TorsionSupport, type TorsionValues,
 } from "../lib/structural";
 import type { RunResponse } from "../lib/types";
-import { formatNumber, type UnitSystem } from "../lib/units";
+import { formatNumber, type Units } from "../lib/units";
 import {
-  bimomentConv, Card, ErrorBox, forceNConv, lengthPowConv, smallLength, stressConv, Toggle, torqueConv, torquePerLengthConv, unitConv,
+  Card, ErrorBox, Toggle, unitConv,
 } from "./structuralShared";
 
 type Update = (patch: Partial<StructuralState> | ((s: StructuralState) => Partial<StructuralState>)) => void;
@@ -34,31 +34,21 @@ const MODE_HINT = {
 };
 
 /** Unit of a result step (SI as written by Python) → display conversion. */
-function stepConv(unit: string, units: UnitSystem): Conversion {
-  switch (unit) {
-    case "m^2": return lengthPowConv(2, units);
-    case "m^3": return lengthPowConv(3, units);
-    case "m^4": return lengthPowConv(4, units);
-    case "m^6": return lengthPowConv(6, units);
-    case "m": return smallLength(units);
-    case "N·m": return torqueConv(units);
-    case "N·m^2": return bimomentConv(units);
-    case "Pa": return stressConv(units);
-    default: return { ...PLAIN, unit };
-  }
+function stepConv(unit: string, units: Units): Conversion {
+  return unitConv(unit, units);
 }
 
 export function TorsionTab({ state, update, response, units, onEditSection, onEditShear }: {
-  state: StructuralState; update: Update; response: RunResponse | null; units: UnitSystem;
+  state: StructuralState; update: Update; response: RunResponse | null; units: Units;
   onEditSection: () => void; onEditShear: () => void;
 }) {
   const t = state.torsion;
   const setT = (p: Partial<TorsionValues>) => update((s) => ({ torsion: { ...s.torsion, ...p } }));
   const span = unitConv("m", units);
-  const torque = torqueConv(units);
-  const perLength = torquePerLengthConv(units);
-  const force = forceNConv(units);
-  const small = smallLength(units);
+  const torque = unitConv("N·m", units);
+  const perLength = unitConv("N·m/m", units);
+  const force = unitConv("N", units);
+  const small = unitConv("m", units);
   const err = torsionError(t, state.shear, state.section.shape, state.section);
   const loadErr = torqueLoadErrors(t);
   const drawn = t.section_source === "drawn";
@@ -209,10 +199,10 @@ export function TorsionTab({ state, update, response, units, onEditSection, onEd
 
 // ---------------- results ----------------
 
-function KeyResults({ r, units }: { r: TorsionResult; units: UnitSystem }) {
+function KeyResults({ r, units }: { r: TorsionResult; units: Units }) {
   const span = unitConv("m", units);
-  const torque = torqueConv(units);
-  const stress = stressConv(units);
+  const torque = unitConv("N·m", units);
+  const stress = unitConv("Pa", units);
   const warping = r.mode === "restrained" && r.C_T > 0;
   const hint = r.mode === "restrained" ? (alphaHint(r.alpha) ?? "C_T = 0: warping restraint has no effect") : null;
   const rad = (v: number) => (Number.isFinite(v) ? `${formatNumber(cleanNoise(v, Math.abs(r.theta_max)))} rad` : "—");
@@ -220,14 +210,14 @@ function KeyResults({ r, units }: { r: TorsionResult; units: UnitSystem }) {
     { id: "twist", label: "Twist ϑ at x", value: rad(r.twist) },
     { id: "twist_deg", label: "Twist ϑ at x (degrees)", value: Number.isFinite(r.twist_deg) ? `${formatNumber(cleanNoise(r.twist_deg, Math.abs(r.theta_max) * 180 / Math.PI))} °` : "—" },
     { id: "theta_max", label: "Largest twist ϑ_max", value: `${rad(r.theta_max)} at x = ${show(span, r.x_theta_max)}` },
-    { id: "J_T", label: "Torsion constant J_T", value: show(lengthPowConv(4, units), r.J_T) },
-    { id: "W_T", label: "Torsional section modulus W_T", value: show(lengthPowConv(3, units), r.W_T) },
-    ...(warping || r.C_T > 0 ? [{ id: "C_T", label: "Warping constant C_T", value: show(lengthPowConv(6, units), r.C_T) }] : []),
+    { id: "J_T", label: "Torsion constant J_T", value: show(unitConv("m^4", units), r.J_T) },
+    { id: "W_T", label: "Torsional section modulus W_T", value: show(unitConv("m^3", units), r.W_T) },
+    ...(warping || r.C_T > 0 ? [{ id: "C_T", label: "Warping constant C_T", value: show(unitConv("m^6", units), r.C_T) }] : []),
     ...(Number.isFinite(r.alpha) ? [{ id: "alpha", label: "Warping parameter α = L √(G J_T/(E C_T))", value: formatNumber(r.alpha), hint }] : []),
     { id: "tau_sv_max", label: "Max Saint-Venant shear stress τ_SV", value: show(stress, r.tau_sv_max) },
     ...(warping ? [
       { id: "sigma_w_max", label: "Max warping normal stress σ_ω", value: show(stress, r.sigma_w_max) },
-      { id: "B_max", label: "Max bimoment |B|", value: show(bimomentConv(units), r.B_max) },
+      { id: "B_max", label: "Max bimoment |B|", value: show(unitConv("N·m^2", units), r.B_max) },
     ] : []),
     { id: "T_left", label: "End torque T at x = 0+", value: show(torque, r.T_left) },
     { id: "T_right", label: "End torque T at x = L−", value: show(torque, r.T_right) },
@@ -252,7 +242,7 @@ function KeyResults({ r, units }: { r: TorsionResult; units: UnitSystem }) {
   );
 }
 
-function StepsTable({ r, units }: { r: TorsionResult; units: UnitSystem }) {
+function StepsTable({ r, units }: { r: TorsionResult; units: Units }) {
   const scale: Record<string, number> = {};
   for (const s of r.steps) if (Number.isFinite(s.value)) scale[s.unit] = Math.max(scale[s.unit] ?? 0, Math.abs(s.value));
   return (

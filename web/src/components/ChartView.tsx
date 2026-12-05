@@ -2,16 +2,16 @@ import { useEffect, useRef } from "react";
 import { CHART_SHAPE_FILL, CHART_SHAPE_LINE, chartColorway } from "../lib/brandColors";
 import { usePrefs } from "../lib/prefs";
 import type { ChartSpec } from "../lib/types";
-import { displayUnit, toDisplay, type UnitSystem } from "../lib/units";
+import { displayUnit, toDisplay, type Units } from "../lib/units";
 
 let plotlyModule: Promise<typeof import("plotly.js-basic-dist-min")> | null = null;
 const loadPlotly = () => (plotlyModule ??= import("plotly.js-basic-dist-min"));
 
-function conv(values: (number | null)[], unit: string, system: UnitSystem) {
+function conv(values: (number | null)[], unit: string, system: Units) {
   return values.map((v) => (v === null ? null : unit ? toDisplay(v, unit, system) : v));
 }
 
-function axisTitle(label: string, unit: string, system: UnitSystem) {
+function axisTitle(label: string, unit: string, system: Units) {
   const u = unit ? displayUnit(unit, system) : "";
   return u ? `${label} [${u}]` : label;
 }
@@ -58,7 +58,8 @@ export function ChartView({ chart }: { chart: ChartSpec }) {
         marker: { size: s.mode === "markers" ? 10 : 6, color: s.color ?? undefined },
       });
     }
-    const axis = { gridcolor: grid, zerolinecolor: grid, linecolor: grid, color: ink };
+    // large values (mm⁴, mm in thermo tools) as 1.2e+7 ticks, not "12M" (reads like a unit prefix) or 8 digits
+  const axis = { gridcolor: grid, zerolinecolor: grid, linecolor: grid, color: ink, exponentformat: "e", hoverformat: ".4~g" };
     const layout: Record<string, unknown> = {
       title: { text: chart.title, font: { size: 14, color: ink }, x: 0.01, y: 0.97, yanchor: "top" },
       colorway: chartColorway(theme),

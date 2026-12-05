@@ -16,9 +16,9 @@ import {
   type SpanSegment, type StructuralState, type WebHole,
 } from "../lib/structural";
 import type { ChartSpec, RunResponse } from "../lib/types";
-import { formatNumber, type UnitSystem } from "../lib/units";
+import { formatNumber, type Units } from "../lib/units";
 import { SegmentDrawing } from "./SegmentDrawing";
-import { Card, ErrorBox, smallLength, unitConv } from "./structuralShared";
+import { Card, ErrorBox, unitConv } from "./structuralShared";
 
 export type Update = (patch: Partial<StructuralState> | ((s: StructuralState) => Partial<StructuralState>)) => void;
 
@@ -117,7 +117,7 @@ function designSetter(update: Update) {
 }
 
 /** Card "Beam": span, main material and the custom materials (collapsed unless one is in use or being made). */
-export function BeamCard({ state, update, metals, units }: { state: StructuralState; update: Update; metals: string[]; units: UnitSystem }) {
+export function BeamCard({ state, update, metals, units }: { state: StructuralState; update: Update; metals: string[]; units: Units }) {
   const customNames = state.customMaterials.map((m) => m.name);
   const isCustom = usedCustomNames(state).length > 0; // the main material or a wall's is a custom one
   const [open, setOpen] = useState(isCustom);
@@ -263,11 +263,11 @@ export function SectionAlongCard({ state, update, meta }: { state: StructuralSta
 
 /** Card "Section" (constant) or "Sections" (start and end, or one block per segment; segment 1 is the main section). */
 export function SectionsCard({ state, update, meta, profiles, units, errors }: {
-  state: StructuralState; update: Update; meta: ShapeMeta; profiles: string[]; units: UnitSystem; errors: Record<string, string>;
+  state: StructuralState; update: Update; meta: ShapeMeta; profiles: string[]; units: Units; errors: Record<string, string>;
 }) {
   const d = state.design;
   const shape = state.section.shape;
-  const small = smallLength(units);
+  const small = unitConv("m", units);
   const span = unitConv("m", units);
   const L = state.beam.length;
   const main = sectionDims(state.section);
@@ -400,9 +400,9 @@ export function SectionsCard({ state, update, meta, profiles, units, errors }: {
 }
 
 /** Card "Lightweighting holes": openings through the full width of the section, single or as a pattern. */
-export function HolesCard({ state, update, units }: { state: StructuralState; update: Update; units: UnitSystem }) {
+export function HolesCard({ state, update, units }: { state: StructuralState; update: Update; units: Units }) {
   const d = state.design;
-  const small = smallLength(units);
+  const small = unitConv("m", units);
   const span = unitConv("m", units);
   const L = state.beam.length;
   const setDesign = designSetter(update);
@@ -467,9 +467,9 @@ const num = (r: Extract<RunResponse, { ok: true }>, name: string): number | null
 };
 
 /** structural.beam_design result: mass, deepest section, side view, A(x) and EI(x). */
-export function BeamPreviewCard({ response, error, units }: { response: RunResponse | null; error: string | null; units: UnitSystem }) {
+export function BeamPreviewCard({ response, error, units }: { response: RunResponse | null; error: string | null; units: Units }) {
   const mass = unitConv("kg", units);
-  const small = smallLength(units);
+  const small = unitConv("m", units);
   const ok = !error && response?.ok ? response : null;
   const m = ok ? num(ok, "mass_total") : null;
   const depth = ok ? num(ok, "depth_max") : null;

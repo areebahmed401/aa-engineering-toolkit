@@ -92,9 +92,9 @@ test("vessel builder walks the steps, flags a failing design and downloads a rep
 
   // step through to the shell and force a too-thin plate
   await page.getByTestId("step-shell").click();
-  await page.getByLabel(/Nominal thickness/).fill("0.006");
+  await page.getByLabel(/Nominal thickness/).fill("6"); // mm
   await page.getByTestId("step-conditions").click();
-  await page.getByLabel(/External design pressure/).fill("101.325");
+  await page.getByLabel(/External design pressure/).fill("0.101325"); // MPa
   await page.getByTestId("calculate").click();
   await expect(page.getByTestId("vessel-status").first()).toHaveAttribute("data-status", "FAIL", { timeout: 45_000 });
   await expect(page.getByTestId("vessel-checks")).toContainText("UG-28(c)");

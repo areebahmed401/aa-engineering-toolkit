@@ -7,7 +7,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Navigate, useParams, useSearchParams } from "react-router-dom";
 import { ChartView } from "../components/ChartView";
 import { FbdDiagram } from "../components/FbdDiagram";
-import { modulusConv } from "../components/MaterialsEditor";
 import { NumberInput, type Conversion } from "../components/NumberInput";
 import { PolePlanEditor } from "../components/PolePlanEditor";
 import { ShearFlowEditor } from "../components/ShearFlowEditor";
@@ -18,7 +17,7 @@ import { BeamCard, BeamPreviewCard, HolesCard, SectionAlongCard, SectionsCard, u
 import { BeamPresetsBar } from "./BeamPresets";
 import { ShearFlowTab } from "./ShearFlowTab";
 import { TorsionTab } from "./TorsionTab";
-import { Card, ErrorBox, smallLength, stressConv, unitConv } from "./structuralShared";
+import { Card, ErrorBox, snapChoices, unitConv } from "./structuralShared";
 import { cn, SECTION_META, Spinner } from "../components/ui";
 import { useEngine } from "../lib/engine";
 import { usePrefs } from "../lib/prefs";
@@ -33,7 +32,7 @@ import {
 } from "../lib/structural";
 import type { ResultField, RunError, RunResponse } from "../lib/types";
 import { decodeInputs, encodeInputs } from "../lib/urlState";
-import { formatNumber, type UnitSystem } from "../lib/units";
+import { formatNumber, type Units } from "../lib/units";
 
 type Tab = "section" | "beam" | "torsion" | "poles" | "shear";
 const TABS: Tab[] = ["section", "beam", "torsion", "poles", "shear"];
@@ -49,8 +48,6 @@ export const STRUCTURAL_PAGE_TOOLS = new Set(Object.keys(TAB_OF));
 const fmtWith = (c: Conversion) => (v: number) => `${formatNumber(c.fromSI(v))} ${c.unit}`;
 
 /** Grid snap steps of the wall editor: 1, 2, 5, 10, 20 mm (0.05, 0.1, 0.25, 0.5, 1 in). */
-const SNAP_SI = [0.001, 0.002, 0.005, 0.01, 0.02];
-const SNAP_IMPERIAL = [0.00127, 0.00254, 0.00635, 0.0127, 0.0254];
 
 /** Old `#/tool/structural.*` links open this page with their inputs carried over. */
 export function StructuralRedirect({ toolId, encoded }: { toolId: string; encoded: string | null }) {
@@ -291,11 +288,11 @@ function fieldMap(fields: ResultField[]): Record<string, ResultField> {
 
 function SectionTab({ state, defaults, update, meta, profiles, metals, response, units }: {
   state: StructuralState; defaults: StructuralState; update: Update; meta: ReturnType<typeof shapeMeta>;
-  profiles: string[]; metals: string[]; response: RunResponse | null; units: UnitSystem;
+  profiles: string[]; metals: string[]; response: RunResponse | null; units: Units;
 }) {
   const shape = state.section.shape;
   const fields = meta.fields[shape] ?? [];
-  const small = smallLength(units);
+  const small = unitConv("m", units);
   const errors: Record<string, string> = {};
   if (response && !response.ok) for (const f of response.error.fields ?? []) errors[f.loc[f.loc.length - 1]] = f.msg;
   const customErr = customSectionError(state.section);
@@ -325,8 +322,8 @@ function SectionTab({ state, defaults, update, meta, profiles, metals, response,
         }>
           <ShearFlowEditor
             value={thinWalledGeometry(state.section)} onChange={(g) => update((st) => ({ section: { ...st.section, nodes: g.nodes, walls: g.walls } }))}
-            centroid={null} lengthConv={small} modulusConv={modulusConv(units)}
-            snapChoices={units === "SI" ? SNAP_SI : SNAP_IMPERIAL} error={customErr} hideG materialOptions={wallMaterials} />
+            centroid={null} lengthConv={small} modulusConv={unitConv("Pa", units)}
+            snapChoices={snapChoices(units)} error={customErr} hideG materialOptions={wallMaterials} />
         </Card>
       )}
 
@@ -365,8 +362,8 @@ const HIDDEN = new Set(["shape", "designation"]);
 /** Result shown only for sections of several materials (otherwise it equals the area above). */
 const COMPOSITE_ONLY = new Set(["A_geom"]);
 
-function PropertyTable({ fields, units, composite }: { fields: ResultField[]; units: UnitSystem; composite: boolean }) {
-  const small = smallLength(units);
+function PropertyTable({ fields, units, composite }: { fields: ResultField[]; units: Units; composite: boolean }) {
+  const small = unitConv("m", units);
   return (
     <table className="w-full text-sm" data-testid="property-table">
       <tbody>
@@ -394,7 +391,7 @@ const LOAD_LABEL: Record<LoadKind, string> = { point: "Point load P", udl: "UDL 
 const LOAD_HINT: Record<LoadKind, string> = { point: "down +", udl: "down +", moment: "CCW +" };
 
 function BeamTab({ state, update, response, units, onEditSection }: {
-  state: StructuralState; update: Update; response: RunResponse | null; units: UnitSystem; onEditSection: () => void;
+  state: StructuralState; update: Update; response: RunResponse | null; units: Units; onEditSection: () => void;
 }) {
   const beam = state.beam;
   const setBeam = (p: Partial<BeamValues> | ((b: BeamValues) => Partial<BeamValues>)) =>
@@ -547,7 +544,7 @@ function Stat({ label, value, sub, testId }: { label: string; value: string; sub
 /** Utilisation bar colour: green below 80 %, amber below 100 %, red above. */
 const utilBarColor = (u: number | null) => (u === null ? "bg-muted" : u < 0.8 ? "bg-ok" : u < 1 ? "bg-warn" : "bg-fail");
 
-function BeamResults({ response, units }: { response: RunResponse | null; units: UnitSystem }) {
+function BeamResults({ response, units }: { response: RunResponse | null; units: Units }) {
   if (!response) return null;
   if (!response.ok) return <ErrorBox message={response.error.message} />;
   const r = fieldMap(response.result.fields);
@@ -564,7 +561,7 @@ function BeamResults({ response, units }: { response: RunResponse | null; units:
   const utilColor = utilBarColor(util);
   const parts = parseStressParts(r.stress_parts?.value);
   const composite = isComposite(parts);
-  const stress = stressConv(units);
+  const stress = unitConv("Pa", units);
   const partOf = (nameField: string) => parts.find((p) => p.name === r[nameField]?.value);
   const tcSub = (xField: string, partField: string) => [at(xField), composite ? String(r[partField]?.value ?? "") : ""].filter(Boolean).join(" · ");
   const reactions = [
@@ -585,7 +582,7 @@ function BeamResults({ response, units }: { response: RunResponse | null; units:
         </Card>
         <Card title="Peak values">
           <div className="grid grid-cols-2 gap-2">
-            <Stat label="Max |deflection|" value={show("max_deflection", smallLength(units))} sub={at("x_max_deflection")} testId="result-max_deflection" />
+            <Stat label="Max |deflection|" value={show("max_deflection", unitConv("m", units))} sub={at("x_max_deflection")} testId="result-max_deflection" />
             <Stat label="Max |moment|" value={show("max_moment", moment)} sub={at("x_max_moment")} testId="result-max_moment" />
             <Stat label="Max |shear|" value={show("max_shear", force)} sub={at("x_max_shear")} testId="result-max_shear" />
             <Stat label="Section" value={String(r.section?.value ?? "—")} />
@@ -593,8 +590,8 @@ function BeamResults({ response, units }: { response: RunResponse | null; units:
         </Card>
         <Card title="Bending stress">
           <div className="grid grid-cols-2 gap-2">
-            <Stat label="Max bending stress" value={show("max_bending_stress", stressConv(units))} sub={at("x_max_moment")} testId="result-max_bending_stress" />
-            <Stat label={composite ? "Yield strength fy (main material)" : "Yield strength fy"} value={show("yield_strength", stressConv(units))} />
+            <Stat label="Max bending stress" value={show("max_bending_stress", unitConv("Pa", units))} sub={at("x_max_moment")} testId="result-max_bending_stress" />
+            <Stat label={composite ? "Yield strength fy (main material)" : "Yield strength fy"} value={show("yield_strength", unitConv("Pa", units))} />
           </div>
           <div className="mt-3" data-testid="result-utilisation">
             <div className="mb-1 flex justify-between text-xs">
@@ -673,7 +670,7 @@ const ALONG_CHARTS = [
 ] as const;
 const ALONG_IDS: Set<string> = new Set(ALONG_CHARTS.map((c) => c.id));
 
-function AlongBeamCard({ response, units }: { response: Extract<RunResponse, { ok: true }>; units: UnitSystem }) {
+function AlongBeamCard({ response, units }: { response: Extract<RunResponse, { ok: true }>; units: Units }) {
   const charts = ALONG_CHARTS.map((a) => ({ ...a, chart: response.charts.find((c) => c.id === a.id) })).filter((a) => a.chart);
   if (!charts.length) return null;
   const r = fieldMap(response.result.fields);
@@ -708,7 +705,7 @@ function AlongBeamCard({ response, units }: { response: Extract<RunResponse, { o
 
 const arr = (v: unknown): number[] => (Array.isArray(v) ? (v as number[]) : []);
 
-function StressCard({ response, units }: { response: Extract<RunResponse, { ok: true }>; units: UnitSystem }) {
+function StressCard({ response, units }: { response: Extract<RunResponse, { ok: true }>; units: Units }) {
   const r = fieldMap(response.result.fields);
   const xs = arr(r.x_internal?.value);
   const sTop = arr(r.sigma_top?.value);
@@ -722,7 +719,7 @@ function StressCard({ response, units }: { response: Extract<RunResponse, { ok: 
   const xMax = typeof r.x_max_moment?.value === "number" ? r.x_max_moment.value : 0;
   const [pick, setPick] = useState<number | null>(null);
   const span = unitConv("m", units);
-  const stress = stressConv(units);
+  const stress = unitConv("Pa", units);
   if (!chart || xs.length < 2 || sTop.length !== xs.length || sBot.length !== xs.length) return null;
 
   const x0 = xs[0];
@@ -731,7 +728,7 @@ function StressCard({ response, units }: { response: Extract<RunResponse, { ok: 
   const s = stressAt(x, xs, sTop, sBot);
   const m = stressAt(x, xs, moments, moments).top;
   const moment = unitConv("N·m", units);
-  const small = smallLength(units);
+  const small = unitConv("m", units);
   const fmtStress = (pa: number) => `${formatNumber(stress.fromSI(pa))} ${stress.unit}`;
 
   return (

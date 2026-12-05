@@ -1,23 +1,20 @@
-// Helpers shared by the structural page and its tabs: unit conversions and the card / error box layout bits.
+// Helpers shared by the structural page and its tabs: unit conversions, snap steps and the card / error box layout bits.
 import { TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Conversion } from "../components/NumberInput";
 import { cn } from "../components/ui";
-import { displayUnit, toDisplay, toSI, type UnitSystem } from "../lib/units";
+import { displayUnit, toDisplay, toSI, type Units } from "../lib/units";
 
-export function unitConv(siUnit: string, system: UnitSystem): Conversion {
+export function unitConv(siUnit: string, system: Units): Conversion {
   return { unit: displayUnit(siUnit, system), toSI: (v) => toSI(v, siUnit, system), fromSI: (v) => toDisplay(v, siUnit, system) };
 }
 
-/** Section dimensions read better in mm / in than in m / ft. */
-export function smallLength(system: UnitSystem): Conversion {
-  const f = system === "SI" ? 1e-3 : 0.0254;
-  return { unit: system === "SI" ? "mm" : "in", toSI: (v) => v * f, fromSI: (v) => v / f };
-}
+const SNAP_METRIC = [0.001, 0.002, 0.005, 0.01, 0.02];
+const SNAP_INCH = [0.00127, 0.00254, 0.00635, 0.0127, 0.0254]; // 0.05, 0.1, 0.25, 0.5, 1 in
 
-export function stressConv(system: UnitSystem): Conversion {
-  const f = system === "SI" ? 1e6 : 6.894757293168e6;
-  return { unit: system === "SI" ? "MPa" : "ksi", toSI: (v) => v * f, fromSI: (v) => v / f };
+/** Grid snap steps (m) of the section drawing editors: round values in the length display unit. */
+export function snapChoices(units: Units): number[] {
+  return ["in", "ft"].includes(displayUnit("m", units)) ? SNAP_INCH : SNAP_METRIC;
 }
 
 export function Card({ title, children, className, aside }: { title: string; children: ReactNode; className?: string; aside?: ReactNode }) {
@@ -40,24 +37,6 @@ export function ErrorBox({ message }: { message: string }) {
     </div>
   );
 }
-
-const lin = (unit: string, f: number): Conversion => ({ unit, toSI: (v) => v * f, fromSI: (v) => v / f });
-const FT = 0.3048;
-
-/** Section quantities of dimension m^n (J_T m⁴, W_T m³, C_T m⁶, ω m²) in mm^n / in^n. */
-export function lengthPowConv(n: 2 | 3 | 4 | 6, system: UnitSystem): Conversion {
-  const sup = { 2: "²", 3: "³", 4: "⁴", 6: "⁶" }[n];
-  const f = system === "SI" ? 1e-3 : 0.0254;
-  return lin(`${system === "SI" ? "mm" : "in"}${sup}`, f ** n);
-}
-
-/** Torque in N·m (lbf·ft), not the kN·m of the generic table: torsion loads are small. */
-export const torqueConv = (system: UnitSystem): Conversion => (system === "SI" ? lin("N·m", 1) : lin("lbf·ft", 1.355817948));
-/** Distributed torque N·m/m (lbf·ft/ft). */
-export const torquePerLengthConv = (system: UnitSystem): Conversion => (system === "SI" ? lin("N·m/m", 1) : lin("lbf·ft/ft", 1.355817948 / FT));
-/** Bimoment N·m² (lbf·ft²). */
-export const bimomentConv = (system: UnitSystem): Conversion => (system === "SI" ? lin("N·m²", 1) : lin("lbf·ft²", 1.355817948 * FT));
-export const forceNConv = (system: UnitSystem): Conversion => (system === "SI" ? lin("N", 1) : lin("lbf", 4.448221615));
 
 /** Small segmented switch (same look on every structural tab). */
 export function Toggle<T extends string>({ label, value, options, onChange, testId }: {

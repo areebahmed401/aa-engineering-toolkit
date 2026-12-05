@@ -2,12 +2,12 @@ import { Download } from "lucide-react";
 import { usePrefs } from "../lib/prefs";
 import { csv, download } from "../lib/report";
 import type { ResultField } from "../lib/types";
-import { displayUnit, formatNumber, toDisplay, type UnitSystem } from "../lib/units";
+import { displayUnit, formatNumber, toDisplay, type Units } from "../lib/units";
 
 // SI units of the keys used inside nested result lists (e.g. cycle states)
 const NESTED_UNITS: Record<string, string> = { T: "K", P: "Pa", h: "J/kg", s: "J/(kg·K)", rho: "kg/m^3" };
 
-function show(value: unknown, unit: string, system: UnitSystem) {
+function show(value: unknown, unit: string, system: Units) {
   return typeof value === "number" && unit ? formatNumber(toDisplay(value, unit, system)) : formatNumber(value);
 }
 

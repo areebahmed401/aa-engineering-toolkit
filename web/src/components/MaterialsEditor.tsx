@@ -3,16 +3,10 @@
 import { Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { customNameError, type CustomMaterial } from "../lib/structural";
-import type { UnitSystem } from "../lib/units";
-import { stressConv, unitConv } from "../pages/structuralShared";
+import type { Units } from "../lib/units";
+import { unitConv } from "../pages/structuralShared";
 import { NumberInput, type Conversion } from "./NumberInput";
 import { cn } from "./ui";
-
-/** Young's modulus in GPa (Msi). */
-export const modulusConv = (system: UnitSystem): Conversion => {
-  const f = system === "SI" ? 1e9 : 6.894757293168e9;
-  return { unit: system === "SI" ? "GPa" : "Msi", toSI: (v) => v * f, fromSI: (v) => v / f };
-};
 
 const PLAIN: Conversion = { unit: "", toSI: (v) => v, fromSI: (v) => v };
 
@@ -20,7 +14,7 @@ type Props = {
   materials: CustomMaterial[];
   selected: string; // name of the custom material shown
   library: string[]; // library material names (not allowed as custom names)
-  units: UnitSystem;
+  units: Units;
   onChange: (name: string, patch: Partial<CustomMaterial>) => void;
   onRename: (from: string, to: string) => void;
   onDelete: (name: string) => void;
@@ -50,11 +44,11 @@ export function MaterialsEditor({ materials, selected, library, units, onChange,
   const m = materials.find((x) => x.name === selected);
   if (!m) return null;
   const set = (patch: Partial<CustomMaterial>) => onChange(m.name, patch);
-  const stress = stressConv(units);
+  const stress = unitConv("Pa", units);
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <NameField name={m.name} materials={materials} library={library} onRename={(to) => onRename(m.name, to)} />
-      <NumberInput label="Young's modulus E" value={m.E} conv={modulusConv(units)} positive testId="field-custom-E" onChange={(v) => set({ E: v ?? 0 })} />
+      <NumberInput label="Young's modulus E" value={m.E} conv={unitConv("Pa", units)} positive testId="field-custom-E" onChange={(v) => set({ E: v ?? 0 })} />
       <NumberInput label="Poisson's ratio ν" value={m.nu} conv={PLAIN} positive testId="field-custom-nu" onChange={(v) => set({ nu: v ?? 0 })} />
       <NumberInput label="Density ρ" value={m.rho} conv={unitConv("kg/m^3", units)} positive testId="field-custom-rho" onChange={(v) => set({ rho: v ?? 0 })} />
       <NumberInput label="Yield strength fy" value={m.yield_strength} conv={stress} positive testId="field-custom-yield" onChange={(v) => set({ yield_strength: v ?? 0 })} />
