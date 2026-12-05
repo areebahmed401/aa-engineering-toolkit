@@ -22,18 +22,18 @@ test.afterAll(async () => page.close());
 test("walls of different materials: the stiffness changes and the beam tab shows tension and compression per part", async () => {
   await page.goto("./#/structural?tab=section");
   await page.getByTestId("shape-thin_walled").click();
-  // channel with 2 mm walls: A = 200 mm * 2 mm = 4 cm²
-  await expect(page.getByTestId("result-area")).toHaveText(/Area A\s*4\s*cm²/);
+  // channel with 2 mm walls: A = 200 mm * 2 mm = 400 mm²
+  await expect(page.getByTestId("result-area")).toHaveText(/Area A\s*400\s*mm²/);
   await expect(page.getByTestId("composite-note")).toHaveCount(0);
   await expect(page.getByTestId("result-A_geom")).toHaveCount(0);
   const steel = await page.getByTestId("result-EI_y").innerText();
   for (const name of ["EA", "GJ", "y_neutral"]) await expect(page.getByTestId(`result-${name}`)).toBeVisible();
 
-  // a new custom material (named Custom 2) edited with E = 70 GPa while the main material stays Steel, then the web wall made of it
+  // a new custom material (named Custom 2) edited with E = 70 GPa (70000 MPa) while the main material stays Steel, then the web wall made of it
   await expect(page.getByTestId("field-material")).toHaveValue("Steel");
   await page.getByTestId("custom-material-new").click();
   await expect(page.getByTestId("field-custom-name")).toHaveValue("Custom 2");
-  await page.getByTestId("field-custom-E").fill("70");
+  await page.getByTestId("field-custom-E").fill("70000");
   await expect(page.getByTestId("field-material")).toHaveValue("Steel");
   expect(await page.getByTestId("result-EI_y").innerText()).toBe(steel); // not used yet
   await page.getByTestId("shear-wall-1-material").selectOption("Custom 2");
@@ -114,7 +114,7 @@ test("custom materials: create, rename, reject duplicate names, delete, and they
   await expect(select).toHaveValue("Custom 2");
   await page.getByTestId("field-custom-name").fill("Titanium");
   await expect(select).toHaveValue("Titanium");
-  await page.getByTestId("field-custom-E").fill("110");
+  await page.getByTestId("field-custom-E").fill("110000");
 
   // names stay unique: the typed duplicate is flagged and not applied
   await page.getByTestId("field-custom-name").fill("Custom");
@@ -137,7 +137,7 @@ test("custom materials: create, rename, reject duplicate names, delete, and they
   await expect(select.locator('option[value="Custom"]')).toHaveCount(1);
   await page.getByTestId("custom-materials-toggle").click(); // collapsed: no custom material is in use
   await page.getByTestId("material-tab-Titanium").click();
-  await expect(page.getByTestId("field-custom-E")).toHaveValue("110");
+  await expect(page.getByTestId("field-custom-E")).toHaveValue("110000");
 
   // deleting Custom (from the editor, main material untouched) leaves Titanium, the last custom material, which cannot be deleted
   await page.getByTestId("material-tab-Custom").click();

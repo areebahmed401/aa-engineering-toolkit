@@ -12,21 +12,14 @@ import {
   type ShearValues, type StructuralState,
 } from "../lib/structural";
 import type { RunResponse } from "../lib/types";
-import { formatNumber, type UnitSystem } from "../lib/units";
+import { formatNumber, type Units } from "../lib/units";
 import { BeamSideView, SectionSketch, useToolRun } from "./BeamDesignControls";
-import { Card, ErrorBox, smallLength, stressConv, unitConv } from "./structuralShared";
+import { Card, ErrorBox, snapChoices, unitConv } from "./structuralShared";
 
 type Update = (patch: Partial<StructuralState> | ((s: StructuralState) => Partial<StructuralState>)) => void;
 
-const lin = (unit: string, f: number): Conversion => ({ unit, toSI: (v) => v * f, fromSI: (v) => v / f });
 
 /** Shear flow t in N/m, shown as N/mm (lbf/in). */
-const flowConv = (system: UnitSystem): Conversion => (system === "SI" ? lin("N/mm", 1e3) : lin("lbf/in", 175.12683));
-const forceConv = (system: UnitSystem): Conversion => (system === "SI" ? lin("N", 1) : lin("lbf", 4.448221615));
-const momentConv = (system: UnitSystem): Conversion => (system === "SI" ? lin("N·m", 1) : lin("lbf·ft", 1.355817948));
-const modulusConv = (system: UnitSystem): Conversion => (system === "SI" ? lin("GPa", 1e9) : lin("Msi", 6.894757293168e9));
-const SNAP_SI = [0.001, 0.002, 0.005, 0.01, 0.02];
-const SNAP_IMPERIAL = [0.00127, 0.00254, 0.00635, 0.0127, 0.0254]; // 0.05, 0.1, 0.25, 0.5, 1 in
 
 const show = (c: Conversion, v: number, digits = 4) => (Number.isFinite(v) ? `${formatNumber(c.fromSI(v), digits)} ${c.unit}` : "—");
 
@@ -50,7 +43,7 @@ const numList = (v: unknown): number[] => (Array.isArray(v) ? v.map((x) => (type
 
 /** `beamResponse`: the Loading tab's structural.beam_analysis result for the current inputs, if the page has it. */
 export function ShearFlowTab({ state, update, response, units, beamResponse }: {
-  state: StructuralState; update: Update; response: RunResponse | null; units: UnitSystem; beamResponse: RunResponse | null;
+  state: StructuralState; update: Update; response: RunResponse | null; units: Units; beamResponse: RunResponse | null;
 }) {
   const v = state.shear;
   const setShear = (p: Partial<ShearValues>) => update((s) => ({ shear: { ...s.shear, ...p } }));
@@ -76,11 +69,11 @@ export function ShearFlowTab({ state, update, response, units, beamResponse }: {
   }, [wantBeam, q3Beam]);
   const sideRes = useToolRun(DESIGN_TOOL, beamMode && !geoErr ? designInputs(state) : null);
 
-  const length = smallLength(units);
-  const force = forceConv(units);
-  const moment = momentConv(units);
-  const flow = flowConv(units);
-  const stress = stressConv(units);
+  const length = unitConv("m", units);
+  const force = unitConv("N", units);
+  const moment = unitConv("N·m", units);
+  const flow = unitConv("N/m", units);
+  const stress = unitConv("Pa", units);
   const err = beamMode ? geoErr : shearError(v);
   const result = !err && response?.ok ? parseShearResult(response.result.fields) : null;
   const used = beamMode && !err && response?.ok ? parseUsedModel(response.result.fields) : null;
@@ -125,8 +118,8 @@ export function ShearFlowTab({ state, update, response, units, beamResponse }: {
               value={{ nodes: v.nodes, walls: v.walls }} onChange={(g) => setShear(g)}
               load={{ show: !v.load_at_shear_centre, a2: v.a2, a3: v.a3 }}
               onPlaceLoad={(a2, a3) => setShear({ a2, a3, load_at_shear_centre: false })}
-              centroid={centroid} lengthConv={length} modulusConv={modulusConv(units)}
-              snapChoices={units === "SI" ? SNAP_SI : SNAP_IMPERIAL} error={err} />
+              centroid={centroid} lengthConv={length} modulusConv={unitConv("Pa", units)}
+              snapChoices={snapChoices(units)} error={err} />
           </Card>
         )}
 
@@ -243,13 +236,13 @@ function StepsPanels({ result, quantity, fmt }: { result: ShearResult; quantity:
 
 // ---------------- key results and steps table ----------------
 
-function KeyResults({ result: r, units }: { result: ShearResult; units: UnitSystem }) {
-  const small = smallLength(units);
+function KeyResults({ result: r, units }: { result: ShearResult; units: Units }) {
+  const small = unitConv("m", units);
   const area = unitConv("m^2", units);
   const inertia = unitConv("m^4", units);
-  const flow = flowConv(units);
-  const stress = stressConv(units);
-  const moment = momentConv(units);
+  const flow = unitConv("N/m", units);
+  const stress = unitConv("Pa", units);
+  const moment = unitConv("N·m", units);
   const rows: { id: string; label: string; value: string }[] = [
     { id: "A", label: "Area A = Σ h l", value: show(area, r.A) },
     { id: "centroid", label: "Centroid S (x₂, x₃)", value: `${show(small, r.x2S)}, ${show(small, r.x3S)}` },
@@ -284,8 +277,8 @@ function KeyResults({ result: r, units }: { result: ShearResult; units: UnitSyst
   );
 }
 
-function StepsTable({ result: r, units }: { result: ShearResult; units: UnitSystem }) {
-  const conv = (unit: string): Conversion => (unit === "m" ? smallLength(units) : unit === "N/m" ? flowConv(units) : unitConv(unit, units));
+function StepsTable({ result: r, units }: { result: ShearResult; units: Units }) {
+  const conv = (unit: string): Conversion => unitConv(unit, units);
   const scale: Record<string, number> = {};
   for (const s of r.steps) if (Number.isFinite(s.value)) scale[s.unit] = Math.max(scale[s.unit] ?? 0, Math.abs(s.value));
   return (

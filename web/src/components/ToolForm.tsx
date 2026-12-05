@@ -4,7 +4,7 @@ import { useEngine } from "../lib/engine";
 import { needsFluidLibrary } from "../lib/fluids";
 import { usePrefs } from "../lib/prefs";
 import { checkBounds, defaultOf, type FieldSpec } from "../lib/schema";
-import { displayUnit, inputString, toSI, type UnitSystem } from "../lib/units";
+import { displayUnit, inputString, toSI, type Units } from "../lib/units";
 import { cn } from "./ui";
 
 type Values = Record<string, unknown>;
@@ -117,7 +117,7 @@ type ControlProps = {
   field: FieldSpec;
   value: unknown;
   onChange: (v: unknown) => void;
-  units: UnitSystem;
+  units: Units;
   invalid: boolean;
 };
 
@@ -179,7 +179,7 @@ function Control({ id, field, value, onChange, units, invalid }: ControlProps) {
 }
 
 function NumberControl({ id, field, value, onChange, units, className }: {
-  id: string; field: FieldSpec; value: number | null; onChange: (v: unknown) => void; units: UnitSystem; className: string;
+  id: string; field: FieldSpec; value: number | null; onChange: (v: unknown) => void; units: Units; className: string;
 }) {
   const show = (v: number | null) => (v === null || v === undefined || Number.isNaN(v) ? "" : inputString(v, field.unit, units));
   const [text, setText] = useState(show(value));

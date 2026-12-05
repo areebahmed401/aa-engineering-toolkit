@@ -7,6 +7,7 @@ import { usePrefs } from "../lib/prefs";
 import { EngineStatus } from "./EngineStatus";
 import { Wordmark } from "./Logo";
 import { cn, SECTION_META } from "./ui";
+import { UnitsMenu } from "./UnitsMenu";
 
 const REPO = "https://github.com/areebahmed401/aa-engineering-toolkit";
 
@@ -17,7 +18,7 @@ const CLOSE_DELAY_MS = 250;
 
 export function Layout() {
   const { schema } = useEngine();
-  const { units, setUnits, theme, toggleTheme, sidebarPinned, setSidebarPinned } = usePrefs();
+  const { theme, toggleTheme, sidebarPinned, setSidebarPinned } = usePrefs();
   const [query, setQuery] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const location = useLocation();
@@ -253,18 +254,7 @@ export function Layout() {
             <div className="hidden sm:block">
               <EngineStatus compact />
             </div>
-            <div className="flex rounded-lg border border-white/15 p-0.5 text-xs" role="group" aria-label="Unit system">
-              {(["SI", "Imperial"] as const).map((u) => (
-                <button
-                  key={u}
-                  className={cn("rounded-md px-2 py-1 transition", units === u ? "bg-primary text-on-primary" : "text-white/70 hover:text-white")}
-                  onClick={() => setUnits(u)}
-                  aria-pressed={units === u}
-                >
-                  {u}
-                </button>
-              ))}
-            </div>
+            <UnitsMenu />
             <button className={HEADER_BTN} onClick={toggleTheme} aria-label="Toggle dark mode">
               {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>

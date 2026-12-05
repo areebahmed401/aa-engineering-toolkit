@@ -28,9 +28,9 @@ test("section designer shows only the chosen shape's dimensions and draws it", a
   await expect(dims.getByTestId("field-width")).toHaveCount(0);
   await expect(dims.getByTestId("field-web_thickness")).toHaveCount(0);
 
-  // r = 50 mm: A = π r² = 78.54 cm²
+  // r = 50 mm: A = π r² = 7854 mm²
   await page.getByTestId("field-radius").fill("50");
-  await expect(page.getByTestId("result-area")).toContainText("78.54");
+  await expect(page.getByTestId("result-area")).toContainText("7854");
   await expect(page.getByTestId("section-drawing")).toBeVisible();
   await expect(page.getByTestId("marker-centroid")).toBeVisible();
   await expect(page.getByTestId("dim-width")).toHaveText("100 mm");
@@ -42,14 +42,14 @@ test("section designer shows only the chosen shape's dimensions and draws it", a
 
 test("propped cantilever with a central point load: reactions 11P/16 and 5P/16", async () => {
   await page.goto("./#/structural?tab=section");
-  await page.getByTestId("field-length").fill("4"); // the span is set in tab 1 · Beam design
+  await page.getByTestId("field-length").fill("4000"); // the span is set in tab 1 · Beam design
   await page.getByTestId("tab-beam").click();
-  await expect(page.getByTestId("loading-length")).toContainText("4 m");
+  await expect(page.getByTestId("loading-length")).toContainText("4000 mm");
   await page.getByTestId("left_support-fixed").click();
   await page.getByTestId("right_support-pinned").click();
   await page.getByTestId("load-0-kind").selectOption("point");
   await page.getByTestId("load-0-value").fill("16"); // P = 16 kN
-  await page.getByTestId("load-0-x").fill("2"); // L / 2
+  await page.getByTestId("load-0-x").fill("2000"); // L / 2
 
   const det = page.getByTestId("determinacy");
   await expect(det).toHaveAttribute("data-status", "indeterminate");
@@ -101,7 +101,7 @@ test("old torsion links open the torsion tab, which shows the section and a twis
   await expect(page.locator('[data-testid="chart-twist"] .main-svg').first()).toBeVisible();
 
   // the evaluation point must lie on the member
-  await page.getByTestId("field-position").fill("5000");
+  await page.getByTestId("field-position").fill("50000");
   await expect(page.getByTestId("torsion-error")).toBeVisible();
   await expect(page.getByTestId("calculate")).toBeDisabled();
 });
@@ -117,12 +117,12 @@ test("torsion, restrained: fork-fork with a mid-span torque shows the torque spl
   }
   const x = page.getByTestId("torsion-load-0-x");
   await x.scrollIntoViewIfNeeded();
-  await x.fill("0.5");
+  await x.fill("500");
   await expect(page.getByTestId("torsion-beam")).toBeVisible();
   await expect(page.getByTestId("torsion-support-left-fork")).toBeVisible();
   await expect(page.getByTestId("torsion-load")).toHaveCount(1);
-  // symmetric fork-fork: T = +100 N·m just right of the left end
-  await expect(page.getByTestId("result-T_left")).toContainText("100");
+  // symmetric fork-fork: T = +0.1 kN·m (100 N·m) just right of the left end
+  await expect(page.getByTestId("result-T_left")).toContainText("0.1 kN·m");
   await expect(page.getByTestId("result-alpha")).toBeVisible();
   await expect(page.getByTestId("result-alpha-hint")).toBeVisible();
   await expect(page.locator('[data-testid="chart-torque"] .main-svg').first()).toBeVisible();
@@ -168,13 +168,13 @@ test("torsion with the section drawn in tab 5 (open channel) runs without error"
 test("beam tab shows bending stress across the section; cantilever hogs (top in tension at the wall)", async () => {
   await page.goto("./#/"); // unmount the page so the torsion test's inputs do not carry over
   await page.goto("./#/structural?tab=section");
-  await page.getByTestId("field-length").fill("4");
+  await page.getByTestId("field-length").fill("4000");
   await page.getByTestId("tab-beam").click();
   await page.getByTestId("left_support-fixed").click();
   await page.getByTestId("right_support-free").click();
   await page.getByTestId("load-0-kind").selectOption("point");
   await page.getByTestId("load-0-value").fill("10");
-  await page.getByTestId("load-0-x").fill("4"); // tip load
+  await page.getByTestId("load-0-x").fill("4000"); // tip load
   await page.getByTestId("calculate").click();
 
   await expect(page.getByTestId("stress-section")).toBeVisible();
