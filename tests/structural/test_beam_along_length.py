@@ -305,6 +305,6 @@ def test_charts_serialise_without_nan():
         json.dumps([c.to_dict() for c in charts], allow_nan=False)
         json.dumps(res.to_dict())
         if tid.endswith("analysis"):
-            assert {"elevation", "stress_envelope", "bending_stress"} <= {c.id for c in charts}
+            assert {"elevation", "stress_along", "bending_stress"} <= {c.id for c in charts}
             assert len(res.holes_outline) == 10 and len(res.elevation) == 3
             assert res.section.endswith("10 web openings")

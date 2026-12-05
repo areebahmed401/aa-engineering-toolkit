@@ -10,13 +10,14 @@ import { NumberInput, type Conversion } from "../components/NumberInput";
 import { cn } from "../components/ui";
 import { useEngine } from "../lib/engine";
 import {
-  addCustomMaterial, canTaper, deleteCustomMaterial, designMode, makeView, NEW_MATERIAL, renameCustomMaterial, resizeSegments, saveCustomMaterials,
+  addCustomMaterial, canTaper, deleteCustomMaterial, designMode, makeView, nearestDrawing, NEW_MATERIAL, renameCustomMaterial, resizeSegments, saveCustomMaterials,
   sectionDims, segmentError, segmentShape, usedCustomNames, wallThicknessPx,
   type DesignMode, type DesignValues, type HoleKind, type Point, type SectionDims, type ShapeMeta, type ShearGeometry,
   type SpanSegment, type StructuralState, type WebHole,
 } from "../lib/structural";
 import type { ChartSpec, RunResponse } from "../lib/types";
 import { formatNumber, type UnitSystem } from "../lib/units";
+import { SegmentDrawing } from "./SegmentDrawing";
 import { Card, ErrorBox, smallLength, unitConv } from "./structuralShared";
 
 export type Update = (patch: Partial<StructuralState> | ((s: StructuralState) => Partial<StructuralState>)) => void;
@@ -272,15 +273,25 @@ export function SectionsCard({ state, update, meta, profiles, units, errors }: {
   const main = sectionDims(state.section);
   const mode: AlongMode = d.varies ? designMode(state) : "constant";
   const segErr = mode === "segments" ? segmentError(d.segments, L) : null;
-  // a segment can be any shape; a drawn (thin-walled) one only uses the walls drawn below, so only when that is the main shape
-  const segShapes = meta.shapes.filter((sh) => sh !== "thin_walled" || sh === shape);
   const setDesign = designSetter(update);
   const setDim = (name: string, v: unknown) => update((s) => ({ section: { ...s.section, [name]: v } }));
   const setSeg = (k: number, p: Partial<SpanSegment> | ((g: SpanSegment) => Partial<SpanSegment>)) =>
     setDesign((x) => ({ segments: x.segments.map((g, j) => (j === k ? { ...g, ...(typeof p === "function" ? p(g) : p) } : g)) }));
   const setShape = (k: number, sh: string) => {
     const drop = canTaper(sh) ? {} : { tapered: false };
-    if (k > 0) return setSeg(k, { shape: sh, start: {}, end: {}, ...drop });
+    if (k > 0) {
+      // a Custom cross section starts as a copy of the nearest other drawing; any other shape drops the segment's drawing
+      return update((s) => ({
+        design: {
+          ...s.design,
+          segments: s.design.segments.map((g, j) => {
+            if (j !== k) return g;
+            const { nodes: _n, walls: _w, ...rest } = g;
+            return { ...rest, shape: sh, start: {}, end: {}, ...drop, ...(sh === "thin_walled" ? nearestDrawing(s, k) : {}) };
+          }),
+        },
+      }));
+    }
     update((s) => ({
       section: { ...s.section, shape: sh },
       design: { ...s.design, segments: s.design.segments.map((g, j) => (j === 0 ? { ...g, end: {}, ...drop } : g)) },
@@ -358,7 +369,7 @@ export function SectionsCard({ state, update, meta, profiles, units, errors }: {
                 Shape
                 <select className="input w-auto py-1 text-xs" value={gShape} aria-label={`Segment ${k + 1} shape`} data-testid={`segment-${k}-shape`}
                   onChange={(e) => setShape(k, e.target.value)}>
-                  {(k === 0 ? meta.shapes : segShapes).map((sh) => <option key={sh} value={sh}>{meta.labels[sh] ?? sh}</option>)}
+                  {meta.shapes.map((sh) => <option key={sh} value={sh}>{meta.labels[sh] ?? sh}</option>)}
                 </select>
               </label>
               <label className="mt-2 flex items-center gap-2 text-xs">
@@ -367,8 +378,10 @@ export function SectionsCard({ state, update, meta, profiles, units, errors }: {
                 Tapered (linear from start to end section)
               </label>
               <p className="mb-1 mt-2 text-xs text-muted">{g.tapered && gTaper ? "Start section" : "Section"}</p>
-              <DimFields fields={gFields} dims={start} fallback={main} profiles={profiles} conv={small} testId={`segment-${k}-start`}
-                onChange={(n, v) => (k === 0 ? setDim(n, v) : setSeg(k, (old) => ({ start: { ...old.start, [n]: v } })))} />
+              {k > 0 && gShape === "thin_walled" ? <SegmentDrawing state={state} k={k} update={update} units={units} /> : (
+                <DimFields fields={gFields} dims={start} fallback={main} profiles={profiles} conv={small} testId={`segment-${k}-start`}
+                  onChange={(n, v) => (k === 0 ? setDim(n, v) : setSeg(k, (old) => ({ start: { ...old.start, [n]: v } })))} />
+              )}
               {g.tapered && gTaper && (
                 <>
                   <p className="mb-1 mt-2 text-xs text-muted">End section</p>

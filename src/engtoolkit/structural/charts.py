@@ -7,7 +7,7 @@ import numpy as np
 
 from engtoolkit.core.charts import Chart, Series, Shape
 
-PRIMARY, ACCENT, ORANGE, BLUE = "#E0A800", "#2A9D8F", "#C8632B", "#3D7EA6"
+PRIMARY, ACCENT, ORANGE, BLUE, INK = "#E0A800", "#2A9D8F", "#C8632B", "#3D7EA6", "#0F172A"
 
 
 def section_charts(section, res=None) -> list[Chart]:
@@ -23,7 +23,8 @@ def section_charts(section, res=None) -> list[Chart]:
 
 def beam_charts(inp, res, section=None, geometry=None) -> list[Chart]:
     """Diagrams; with the section also its outline and the stress across it at max |M|. A beam whose section
-    varies or has web openings (``geometry``) adds the side view and the stress envelopes along the span."""
+    varies or has web openings (``geometry``) adds the side view; every beam gets the capacity charts along the
+    span (:func:`capacity_charts`)."""
     charts = [
         Chart("deflection", "Deflection", "x", "m", "Deflection", "m",
               series=[Series("Deflection", res.x, res.deflection, color=PRIMARY)]),
@@ -41,15 +42,40 @@ def beam_charts(inp, res, section=None, geometry=None) -> list[Chart]:
         charts.append(_bending_stress_chart(SimpleNamespace(
             c_bottom=net.y_n, c_top=net.height - net.y_n, CoG_y=net.y_n, Iyy=net.Iyy, height=net.height), res))
         charts.append(_elevation_chart(res))
-        charts.append(Chart("stress_envelope", "Bending stress envelope along the span", "x", "m", "Stress", "Pa",
-                            series=[Series("Max tension", res.x_internal, res.sigma_tension_env, fill=True,
-                                           color=ORANGE),
-                                    Series("Max compression", res.x_internal,
-                                           [-s for s in res.sigma_compression_env], fill=True, color=BLUE)]))
     elif section is not None:
         charts.append(section_charts(section)[0])
         charts.append(_bending_stress_chart(section, res))
+    if res.u_x:
+        charts += capacity_charts(res)
     return charts
+
+
+def capacity_charts(res) -> list[Chart]:
+    """Along the beam: bending stresses against the governing parts' limits, moment and shear capacity against
+    demand (net section at each x, first yield), and the utilisation (bending and shear checked separately)."""
+    x = res.x_internal
+    u_low = [0.5 if u < 0.5 else float("nan") for u in res.u_x]
+    return [
+        Chart("stress_along", "Bending stress along the beam (tension +)", "x", "m", "Stress", "Pa", series=[
+            Series("Max tension σt", x, res.sigma_t_x, fill=True, color=ORANGE),
+            Series("Max compression −|σc|", x, [-s for s in res.sigma_c_x], fill=True, color=BLUE),
+            Series("f_t", x, res.f_t_x, dash=True, color=ORANGE),
+            Series("−f_c", x, [-f for f in res.f_c_x], dash=True, color=BLUE)]),
+        Chart("moment_capacity", "Moment capacity vs demand (sagging +)", "x", "m", "Moment", "N·m", series=[
+            Series("M(x)", x, res.moment, fill=True, color=ORANGE),
+            Series("+M_Rd (sagging)", x, res.M_Rd_pos_x, dash=True, color=INK),
+            Series("−M_Rd (hogging)", x, [-m for m in res.M_Rd_neg_x], dash=True, color=INK)]),
+        Chart("shear_capacity", "Shear capacity vs demand", "x", "m", "Shear", "N", series=[
+            Series("V(x)", x, res.shear, fill=True, color=BLUE),
+            Series("+V_Rd", x, res.V_Rd_x, dash=True, color=INK),
+            Series("−V_Rd", x, [-v for v in res.V_Rd_x], dash=True, color=INK)]),
+        Chart("utilisation", "Utilisation along the beam", "x", "m", "u", "", series=[
+            Series("Under-used (u < 0.5)", x, u_low, fill=True, color=ACCENT, width=0.5),
+            Series("u bending", x, res.u_bending_x, color=ORANGE),
+            Series("u shear", x, res.u_shear_x, color=BLUE),
+            Series("u", x, res.u_x, color=PRIMARY, width=3.5),
+            Series("Limit u = 1", [x[0], x[-1]], [1.0, 1.0], dash=True, color=INK)]),
+    ]
 
 
 def _elevation_chart(res) -> Chart:

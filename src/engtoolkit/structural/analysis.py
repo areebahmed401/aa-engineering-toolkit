@@ -14,7 +14,7 @@ from engtoolkit.core.results import Result, rfield
 from .determinate import DeterminateSolver
 from .fem import FEMSolver
 from .loads import DistributedLoad, static_determinacy
-from .sections import BeamGeometry
+from .sections import BeamGeometry, net_section
 
 
 @dataclass
@@ -83,6 +83,28 @@ class BeamAnalysisResult(Result):
     elevation: list = rfield("m", "Side outline polygons [[x, y], ...] per segment", default_factory=list,
                              summary=False)
     holes_outline: list = rfield("m", "Web opening polygons [[x, y], ...]", default_factory=list, summary=False)
+    # capacity vs demand along the beam (net section at each x of x_internal; first yield, elastic)
+    load_factor: float = rfield("", "Load factor to first yield (bending or shear): 1/max u", default=math.nan)
+    u_mean: float = rfield("", "Mean utilisation along the span (mass-weighted)", default=math.nan)
+    mass_underused: float = rfield("kg", "Mass of the stretches with u < 0.5", default=math.nan)
+    governing: str = rfield("", "Check governing max u (bending or shear)", default="")
+    sigma_t_x: list = rfield("Pa", "Max tensile bending stress at x", default_factory=list, summary=False)
+    sigma_c_x: list = rfield("Pa", "Max |compressive| bending stress at x", default_factory=list, summary=False)
+    f_t_x: list = rfield("Pa", "Tension limit f_t of the part governing the tension side at x",
+                         default_factory=list, summary=False)
+    f_c_x: list = rfield("Pa", "Compression limit f_c of the part governing the compression side at x",
+                         default_factory=list, summary=False)
+    M_Rd_pos_x: list = rfield("N·m", "Elastic moment capacity, sagging (first part at f_t or f_c)",
+                              default_factory=list, summary=False)
+    M_Rd_neg_x: list = rfield("N·m", "Elastic moment capacity, hogging (magnitude)", default_factory=list,
+                              summary=False)
+    tau_x: list = rfield("Pa", "Max elastic shear stress V·S/(I·b) at x", default_factory=list, summary=False)
+    V_Rd_x: list = rfield("N", "Elastic shear capacity: |V| at which τ reaches f_y/√3", default_factory=list,
+                          summary=False)
+    u_bending_x: list = rfield("", "Bending utilisation max(σt/f_t, σc/f_c)", default_factory=list,
+                               summary=False)
+    u_shear_x: list = rfield("", "Shear utilisation τ/(f_y/√3)", default_factory=list, summary=False)
+    u_x: list = rfield("", "Utilisation max(u_bending, u_shear)", default_factory=list, summary=False)
 
     def plot(self):
         from .plots import beam_results_plot
@@ -134,11 +156,14 @@ def analyze_beam(beam, theory: str = "EB", n_elem: int = 200, force_fem: bool = 
     fy = beam.material.yield_strength
     if geo is None:
         st = _part_stresses(beam, M, xi)
-        extra = _varying_stresses(beam, BeamGeometry.uniform(shape, beam.material, beam.length), xi, M)
+        uni = BeamGeometry.uniform(shape, beam.material, beam.length)
+        extra = _varying_stresses(beam, uni, xi, M)
         st.update({k: extra[k] for k in _UNIFORM_EXTRAS})
+        st.update(_capacity(uni, xi, V, M))
         sec = dict(section=shape.name, c_top=float(shape.c_top), c_bottom=float(shape.c_bottom))
     else:
         st = _varying_stresses(beam, geo, xi, M, sides)
+        st.update(_capacity(geo, xi, V, M, sides))
         sec = {k: st.pop(k) for k in ("section", "c_top", "c_bottom")}
     return BeamAnalysisResult(
         verdict=verdict, method=method, degree_of_indeterminacy=degree,
@@ -274,6 +299,216 @@ def _varying_stresses(beam, geo, xi, M, sides=None, nx: int = 300, ny: int = 80)
         sigma_tension_env=t_env.tolist(), sigma_compression_env=c_env.tolist(),
         stress_map=_stress_map(geo, xi, M, nx, ny), **geo.property_arrays(),
     )
+
+
+SQRT3 = math.sqrt(3.0)
+
+
+def _capacity(geo, xi, V, M, sides=None) -> dict:
+    """
+    Capacity against demand along the span, at each x of the internal-force grid on the net section there
+    (segment, taper, openings, composite parts each with its own n and strengths), elastic, first yield:
+    - bending: σ = n M (y_n − y)/I_eq at every part's material edges; M_Rd± = the |M| at which the first fibre
+      reaches its part's f_t (tension side) or f_c (compression side), for sagging (+) and hogging (−);
+      u_bending = |M|/M_Rd of the sign of M (= max σt/f_t, σc/f_c);
+    - shear: τ = V S/(I b) at the critical height (see :func:`_shear_unit`), V_Rd = the |V| at which τ reaches
+      f_y/√3 (von Mises) of the part there, capped by the net shear area and, where an opening cuts the
+      section, by V_Rd of the uncut section at x (an opening never raises it); u_shear = |V|/V_Rd.
+    u = max(u_bending, u_shear): the two are checked separately, no combined σ–τ interaction. Summary: load
+    factor 1/max u, mass-weighted mean u and the mass of the stretches with u < 0.5 (trapezoids on the grid).
+    """
+    xi, V, M = (np.asarray(a, dtype=float) for a in (xi, V, M))
+    n = len(xi)
+    sides = sides or [1] * n
+    cache: dict = {}
+    cols = {k: np.zeros(n) for k in ("st", "sc", "ft", "fc", "Mp", "Mn", "tau", "VRd", "m")}
+    for k in range(n):
+        net = geo.net(float(xi[k]), sides[k])
+        key = (id(net.section), tuple(net.bands))
+        if key not in cache:
+            tau_u, V_Rd = _shear_unit(net)
+            if net.bands:  # an opening never raises V_Rd above that of the uncut section at x
+                gross = (id(net.section), ())
+                if gross not in cache:
+                    g = net_section(net.section, geo.material)
+                    cache[gross] = (_bending_unit(g, 1), _bending_unit(g, -1), _shear_unit(g))
+                V_g = cache[gross][2][1]
+                V_Rd = V_Rd if math.isnan(V_Rd) or math.isnan(V_g) else min(V_Rd, V_g)
+            cache[key] = (_bending_unit(net, 1), _bending_unit(net, -1), (tau_u, V_Rd))
+        pos, neg, (tau_u, V_Rd) = cache[key]
+        t_u, c_u, _, f_t, f_c = pos if M[k] >= 0 else neg
+        cols["st"][k], cols["sc"][k] = abs(M[k]) * t_u, abs(M[k]) * c_u
+        cols["ft"][k], cols["fc"][k] = f_t, f_c
+        cols["Mp"][k], cols["Mn"][k] = pos[2], neg[2]
+        cols["tau"][k], cols["VRd"][k] = abs(V[k]) * tau_u, V_Rd
+        cols["m"][k] = net.mass_per_m
+    with np.errstate(divide="ignore", invalid="ignore"):
+        u_b = np.abs(M) / np.where(M >= 0, cols["Mp"], cols["Mn"])
+        u_s = np.abs(V) / cols["VRd"]
+    u_b[np.abs(M) == 0] = 0.0
+    u_s[np.abs(V) == 0] = 0.0
+    u = np.maximum(u_b, u_s)  # NaN (a part without strengths) propagates
+    i = int(np.argmax(u)) if not np.isnan(u).any() else -1
+    u_max = float(u[i]) if i >= 0 else math.nan
+    w = np.diff(xi) * (cols["m"][1:] + cols["m"][:-1]) / 2  # mass of each grid interval
+    u_mid = (u[1:] + u[:-1]) / 2
+    mass = float(w.sum())
+    return dict(
+        load_factor=math.inf if u_max == 0 else 1 / u_max,
+        u_mean=float(w @ u_mid / mass) if mass > 0 else math.nan,
+        mass_underused=float(w[u_mid < 0.5].sum()) if i >= 0 else math.nan,
+        governing="" if not u_max > 0 else ("bending" if u_b[i] >= u_s[i] else "shear"),
+        sigma_t_x=cols["st"].tolist(), sigma_c_x=cols["sc"].tolist(), f_t_x=cols["ft"].tolist(),
+        f_c_x=cols["fc"].tolist(), M_Rd_pos_x=cols["Mp"].tolist(), M_Rd_neg_x=cols["Mn"].tolist(),
+        tau_x=cols["tau"].tolist(), V_Rd_x=cols["VRd"].tolist(), u_bending_x=u_b.tolist(),
+        u_shear_x=u_s.tolist(), u_x=u.tolist(),
+    )
+
+
+def _bending_unit(net, d: int) -> tuple[float, float, float, float, float]:
+    """
+    For a unit moment of sign ``d`` (+1 sagging, −1 hogging): max tension and max |compression| over the parts'
+    material edges, the elastic moment capacity M_Rd (the |M| at which the first fibre reaches its part's f_t or
+    f_c; NaN if a stressed part has no strength) and f_t / f_c of the parts that govern each side.
+    """
+    t_max = c_max = 0.0
+    r_t = r_c = math.inf
+    f_t = f_c = math.nan
+    for p in net.parts:
+        for iv in p["intervals"]:
+            for y in iv:
+                s = d * p["n"] * (net.y_n - y) / net.Iyy
+                if s > 0:
+                    t_max = max(t_max, s)
+                    r = p["f_t"] / s
+                    if math.isnan(r) or r < r_t:
+                        r_t, f_t = r, p["f_t"]
+                elif s < 0:
+                    c_max = max(c_max, -s)
+                    r = p["f_c"] / -s
+                    if math.isnan(r) or r < r_c:
+                        r_c, f_c = r, p["f_c"]
+    M_Rd = math.nan if math.isnan(r_t) or math.isnan(r_c) else min(r_t, r_c)
+    return t_max, c_max, M_Rd, f_t, f_c
+
+
+def _shear_unit(net) -> tuple[float, float]:
+    """
+    Max elastic shear stress per unit shear force and the elastic shear capacity V_Rd of a net section.
+
+    Drawn thin-walled sections without openings: shear flow t(s) on the wall mid-lines for Q3 = 1 (unsymmetric
+    bending, closed cells closed by ϑ' = 0; transformed thickness n h for composite walls), τ = |t|/h per wall.
+    Other sections (and drawn ones cut by an opening): Jourawski on horizontal cuts, τ(y) = V S(y)/(I b(y))
+    with S the transformed first moment (Σ n_i ∫(y − y_n) dA) of the net material above y and b the real net
+    width at y (polygon chords, the openings removing their band), at the neutral axis, a grid over the depth
+    and just inside every part and opening edge. V_Rd = min over the cuts of f_y/√3 / τ per unit V, f_y of the
+    part(s) at that height. NaN if a part has no yield strength.
+
+    V_Rd is further capped by the net shear-area capacity (:func:`_shear_area_capacity`): Jourawski alone rises
+    over a web opening, as the opening removes the material around the neutral axis (``_capacity`` also caps
+    it by the uncut section). For sections without openings the Jourawski value is already the lower one.
+    """
+    from .sections import ThinWalledSection
+    sec = net.section
+    out = None
+    if isinstance(sec, ThinWalledSection) and not net.bands:
+        try:
+            out = _shear_unit_walls(net)
+        except ValueError:  # e.g. all walls on one line: fall back to the cuts
+            pass
+    tau_u, V_Rd = out or _shear_unit_cuts(net)
+    V_net = _shear_area_capacity(net)
+    return tau_u, V_Rd if math.isnan(V_Rd) or math.isnan(V_net) else min(V_Rd, V_net)
+
+
+def _shear_area_capacity(net) -> float:
+    """
+    Net shear-area capacity Σ (f_y,part/√3) A_v,net,part (real areas, not transformed): for I, H, C, Z and T
+    sections the web thickness × the web height left by the openings; for other shapes (rectangle, tube,
+    circle, drawn sections) the whole net material area at x, per part.
+    """
+    from .sections import TBeam, _clip_band, _FlangedSection, _material_rings, _ring_integrals, _subtract_bands
+    sec, bands = net.section, net.bands
+    if isinstance(sec, _FlangedSection):
+        lo = 0.0 if isinstance(sec, TBeam) else sec.ft  # T: web at the bottom; I, C, Z: between flanges
+        h = sum(b - a for a, b in _subtract_bands(lo, lo + sec.wh, bands))
+        return (net.parts[0]["material"].yield_strength or math.nan) / SQRT3 * sec.wt * h
+    areas = [0.0] * len(net.parts)
+    for ring, sign, k in _material_rings(sec):
+        for a, b in _subtract_bands(0.0, net.height, bands):
+            pts = _clip_band(ring, a, b)
+            if len(pts) >= 3:
+                areas[k] += sign * _ring_integrals(pts)[0]
+    return sum((p["material"].yield_strength or math.nan) / SQRT3 * A for p, A in zip(net.parts, areas))
+
+
+def _shear_unit_walls(net) -> tuple[float, float]:
+    from .thin_walled import shear_flow
+    sec = net.section
+    mats = [p["material"] for p in net.parts]  # one part per wall
+    g = [m.G / sec.material.G for m in mats] if sec.material is not None else [1.0] * len(mats)
+    walls = [(i, j, h * nk, gk / nk) for (i, j, h), nk, gk in zip(sec.walls, sec.n, g)]
+    sf = shear_flow(sec.nodes, walls, Q2=0.0, Q3=1.0, n_samples=21)
+    tau_max, V_Rd = 0.0, math.inf
+    for wd, (_, _, h), m in zip(sf.walls, sec.walls, mats):
+        tau = max(abs(t) for t in wd["t_total"]) / h
+        tau_max = max(tau_max, tau)
+        if tau > 0:
+            V_Rd = min(V_Rd, (m.yield_strength or math.nan) / SQRT3 / tau)
+    return tau_max, V_Rd
+
+
+def _chord(ring, y: float) -> float:
+    """Total length of the polygon's intersection with the horizontal line at y (even-odd rule)."""
+    zs = []
+    for k in range(len(ring)):
+        (z0, y0), (z1, y1) = ring[k - 1], ring[k]
+        if (y0 > y) != (y1 > y):
+            zs.append(z0 + (y - y0) / (y1 - y0) * (z1 - z0))
+    zs.sort()
+    return sum(zs[k + 1] - zs[k] for k in range(0, len(zs) - 1, 2))
+
+
+def _shear_unit_cuts(net) -> tuple[float, float]:
+    from .sections import _clip_band, _material_rings, _ring_integrals, _subtract_bands
+    H, I, y_n, bands = net.height, net.Iyy, net.y_n, net.bands
+    rings = []
+    for ring, sign, k in _material_rings(net.section):
+        solid = sign * (1.0 if _ring_integrals(ring)[0] > 0 else -1.0)
+        rings.append((ring, sign, net.parts[k]["n"], solid))
+
+    def first_moment_above(y):
+        S = 0.0
+        for lo, hi in _subtract_bands(y, H, bands):
+            for ring, sign, nk, _ in rings:
+                pts = _clip_band(ring, lo, hi)
+                if len(pts) >= 3:
+                    v = _ring_integrals(pts)
+                    S += sign * nk * (v[2] - y_n * v[0])
+        return S
+
+    eps = 1e-6 * H
+    ys = {y_n, *np.linspace(0.0, H, 49)[1:-1].tolist()}
+    for p in net.parts:
+        for lo, hi in p["intervals"]:
+            ys |= {lo + eps, hi - eps}
+    for lo, hi in bands:
+        ys |= {lo - eps, hi + eps}
+    tau_max, V_Rd = 0.0, math.inf
+    for y in sorted(ys):
+        if not 0 < y < H or any(lo < y < hi for lo, hi in bands):
+            continue
+        b = sum(solid * _chord(ring, y) for ring, _, _, solid in rings)
+        if b <= 1e-9 * H:
+            continue
+        tau = abs(first_moment_above(y)) / (I * b)
+        tau_max = max(tau_max, tau)
+        fy = min(((p["material"].yield_strength or math.nan) for p in net.parts
+                  if any(lo <= y <= hi for lo, hi in p["intervals"])), default=math.nan)
+        if tau > 0:
+            r = fy / SQRT3 / tau
+            V_Rd = r if math.isnan(r) or math.isnan(V_Rd) else min(V_Rd, r)
+    return tau_max, V_Rd
 
 
 def _stress_map(geo, xi, M, nx: int, ny: int) -> dict:

@@ -131,3 +131,63 @@ test("a preset restores the span, the segments and the loads", async () => {
   await page.getByTestId("preset-overwrite").click();
   await expect(page.getByTestId("preset-message")).toContainText("Saved");
 });
+
+test("each segment can be a Custom cross section with its own drawing", async () => {
+  await page.goto("./#/");
+  await page.evaluate(() => localStorage.clear());
+  await page.goto("./#/structural?tab=section");
+  await expect(page.getByTestId("design-mode-constant")).toHaveAttribute("aria-checked", "true");
+
+  // segment 1 is the main section: the default channel (50 x 100 mm)
+  await page.getByTestId("shape-thin_walled").click();
+  await page.getByTestId("design-mode-segments").click();
+  await page.getByTestId("design-segment-count").fill("2");
+  const seg = page.getByTestId("segment-1");
+  await expect(seg.getByTestId("segment-1-x_start")).toHaveValue("1");
+
+  // a Custom cross section is offered for every segment; it starts as a copy of the main drawing and has its own editor
+  await seg.getByTestId("segment-1-shape").selectOption("circle");
+  await expect(seg.getByTestId("shear-canvas")).toHaveCount(0);
+  await seg.getByTestId("segment-1-shape").selectOption("thin_walled");
+  await expect(seg.getByTestId("segment-1-drawing")).toBeVisible();
+  await expect(seg.getByTestId("shear-canvas")).toBeVisible();
+  await expect(seg.getByTestId("shear-node-0-x2")).toHaveValue("50");
+
+  // moving a node of segment 2 leaves the main drawing (segment 1) alone: its channel becomes 100 x 100 mm
+  await seg.getByTestId("shear-node-0-x2").fill("100");
+  await expect(page.getByTestId("shear-node-0-x2").last()).toHaveValue("50");
+  await expect(seg.getByTestId("shear-node-0-x2")).toHaveValue("100");
+  await expect(page.getByTestId("design-segment-error")).toHaveCount(0);
+  await expect(page.getByTestId("beam-preview")).toBeVisible();
+  await expect(page.getByTestId("run-error")).toHaveCount(0);
+
+  // the drawing can be collapsed
+  await seg.getByTestId("segment-1-drawing-toggle").click();
+  await expect(seg.getByTestId("shear-canvas")).toHaveCount(0);
+  await seg.getByTestId("segment-1-drawing-toggle").click();
+  await expect(seg.getByTestId("shear-canvas")).toBeVisible();
+
+  await page.getByTestId("tab-beam").click();
+  await expect(page.getByTestId("results")).toBeVisible();
+  await expect(page.getByTestId("run-error")).toHaveCount(0);
+
+  // shear flow from the beam design: the sketch of the analysed section follows the segment x lies in
+  const aspect = () => page.getByTestId("shear-used-section").evaluate((svg) => {
+    const xs: number[] = [];
+    const ys: number[] = [];
+    svg.querySelectorAll("line").forEach((l) => {
+      xs.push(Number(l.getAttribute("x1")), Number(l.getAttribute("x2")));
+      ys.push(Number(l.getAttribute("y1")), Number(l.getAttribute("y2")));
+    });
+    return (Math.max(...xs) - Math.min(...xs)) / (Math.max(...ys) - Math.min(...ys));
+  });
+  await page.getByTestId("tab-shear").click();
+  await page.getByTestId("shear-source-beam").click();
+  await page.getByTestId("shear-x-value").fill("1.5");
+  await expect(page.getByTestId("results")).toBeVisible();
+  await expect(page.getByTestId("run-error")).toHaveCount(0);
+  await expect.poll(aspect).toBeCloseTo(1, 1); // segment 2: 100 x 100 mm
+  await page.getByTestId("shear-x-value").fill("0.5");
+  await expect.poll(aspect).toBeCloseTo(0.5, 1); // segment 1: the main channel, 50 x 100 mm
+  await expect(page.getByTestId("run-error")).toHaveCount(0);
+});

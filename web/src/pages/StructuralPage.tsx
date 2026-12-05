@@ -648,9 +648,11 @@ function BeamResults({ response, units }: { response: RunResponse | null; units:
 
       <StressCard key={String(num("x_max_moment"))} response={response} units={units} />
 
-      {response.charts.some((c) => !SECTION_CHARTS.has(c.id)) && (
+      <AlongBeamCard response={response} units={units} />
+
+      {response.charts.some((c) => !SECTION_CHARTS.has(c.id) && !ALONG_IDS.has(c.id)) && (
         <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          {response.charts.filter((c) => !SECTION_CHARTS.has(c.id)).map((c) => (
+          {response.charts.filter((c) => !SECTION_CHARTS.has(c.id) && !ALONG_IDS.has(c.id)).map((c) => (
             <div key={c.id} className="card p-3"><ChartView chart={c} /></div>
           ))}
         </section>
@@ -661,6 +663,48 @@ function BeamResults({ response, units }: { response: RunResponse | null; units:
 
 /** Drawn by the SVG components instead of the generic chart grid. */
 const SECTION_CHARTS = new Set(["section", "bending_stress"]);
+
+/** Capacity-vs-demand charts along the beam (Python capacity_charts), each with a one-line note. */
+const ALONG_CHARTS = [
+  { id: "stress_along", note: "Largest tensile and compressive bending stress over the net section at each x, against the limits f_t / f_c of the part that governs there." },
+  { id: "moment_capacity", note: "Elastic moment capacity (first fibre at its limit) for sagging (+) and hogging (−). Where M(x) stays well inside the band, material is doing little." },
+  { id: "shear_capacity", note: "Elastic shear capacity: τ = V·S/(I·b) at the critical height (the remaining web at an opening) reaches f_y/√3." },
+  { id: "utilisation", note: "u = max(bending, shear); shaded stretches (u < 0.5) use less than half their capacity: candidates for a smaller section, a taper or web openings. Bending and shear checked separately, no combined interaction. At openings: net shear area; Vierendeel bending of the tees is not checked." },
+] as const;
+const ALONG_IDS: Set<string> = new Set(ALONG_CHARTS.map((c) => c.id));
+
+function AlongBeamCard({ response, units }: { response: Extract<RunResponse, { ok: true }>; units: UnitSystem }) {
+  const charts = ALONG_CHARTS.map((a) => ({ ...a, chart: response.charts.find((c) => c.id === a.id) })).filter((a) => a.chart);
+  if (!charts.length) return null;
+  const r = fieldMap(response.result.fields);
+  const num = (n: string) => (typeof r[n]?.value === "number" ? (r[n].value as number) : null);
+  const lf = num("load_factor");
+  const uMean = num("u_mean");
+  const under = num("mass_underused");
+  const total = num("mass_total");
+  const kg = unitConv("kg", units);
+  const governing = String(r.governing?.value ?? "");
+  const anyLoad = arr(r.u_x?.value).some((u) => u > 0);
+  return (
+    <Card title="Along the beam">
+      <div className="mb-4 grid grid-cols-2 gap-2 lg:grid-cols-4" data-testid="along-stats">
+        <Stat label="Load factor to first yield" value={lf !== null ? `${formatNumber(lf, 3)} ×` : anyLoad ? "—" : "∞ (unloaded)"} sub="1 / max u" testId="result-load_factor" />
+        <Stat label="Mean utilisation" value={uMean === null ? "—" : `${formatNumber(uMean * 100, 3)} %`} sub="mass-weighted" testId="result-u_mean" />
+        <Stat label="Under-used mass (u < 0.5)" value={under === null ? "—" : `${formatNumber(kg.fromSI(under), 3)} ${kg.unit}`}
+          sub={under !== null && total ? `${formatNumber((under / total) * 100, 3)} % of the beam` : undefined} testId="result-mass_underused" />
+        <Stat label="Governing check" value={governing || "—"} sub="at max u" testId="result-governing" />
+      </div>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        {charts.map((a) => (
+          <div key={a.id} data-testid={`along-${a.id}`}>
+            <div className="card p-3"><ChartView chart={a.chart!} /></div>
+            <p className="mt-1 text-xs text-muted">{a.note}</p>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
 
 const arr = (v: unknown): number[] => (Array.isArray(v) ? (v as number[]) : []);
 
