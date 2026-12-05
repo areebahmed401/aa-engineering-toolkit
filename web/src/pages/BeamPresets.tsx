@@ -4,14 +4,16 @@ import { FileDown, FileUp, Save, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 import { download } from "../lib/report";
 import {
-  deletePreset, loadPresets, mergePresets, parsePresets, presetOf, presetState, savePresets, upsertPreset,
+  deletePreset, loadPresets, mergePresets, mergeSectionPresets, parsePresets, parseSectionPresets, presetOf, presetState, savePresets, upsertPreset,
   serializePresets, type BeamPreset, type StructuralState,
 } from "../lib/structural";
+import { useSectionPresets } from "./BeamSectionPresets";
 
 type Update = (patch: Partial<StructuralState> | ((s: StructuralState) => Partial<StructuralState>)) => void;
 
 export function BeamPresetsBar({ state, defaults, update }: { state: StructuralState; defaults: StructuralState; update: Update }) {
   const [presets, setPresets] = useState<BeamPreset[]>(loadPresets);
+  const [sectionPresets, setSectionPresets] = useSectionPresets(); // saved from the sections; they travel in the Export file
   const [current, setCurrent] = useState("");
   const [naming, setNaming] = useState<string | null>(null); // the name being typed for "Save as…"
   const [confirm, setConfirm] = useState(false); // the typed name exists: ask before overwriting
@@ -40,10 +42,14 @@ export function BeamPresetsBar({ state, defaults, update }: { state: StructuralS
   };
   const importFile = async (f: File | undefined) => {
     if (!f) return;
-    const list = parsePresets(await f.text());
+    const text = await f.text();
+    const sections = parseSectionPresets(text) ?? [];
+    const list = parsePresets(text) ?? (sections.length ? [] : null); // an old file has no section presets
     if (!list) return setMessage(`${f.name} is not a presets file.`);
     store(mergePresets(presets, list));
-    setMessage(`Imported ${list.length} preset${list.length === 1 ? "" : "s"}.`);
+    if (sections.length) setSectionPresets(mergeSectionPresets(sectionPresets, sections));
+    const n = (c: number, what: string) => `${c} ${what}${c === 1 ? "" : "s"}`;
+    setMessage(`Imported ${n(list.length, "preset")}${sections.length ? ` and ${n(sections.length, "section preset")}` : ""}.`);
   };
 
   return (
@@ -61,8 +67,8 @@ export function BeamPresetsBar({ state, defaults, update }: { state: StructuralS
           onClick={() => { store(deletePreset(presets, current)); setMessage(`Deleted "${current}".`); setCurrent(""); }}>
           <Trash2 className="h-3.5 w-3.5" /> Delete
         </button>
-        <button type="button" className="btn-ghost px-2 py-1 text-xs" data-testid="preset-export" disabled={!presets.length}
-          onClick={() => download("beam-presets.json", serializePresets(presets), "application/json")}>
+        <button type="button" className="btn-ghost px-2 py-1 text-xs" data-testid="preset-export" disabled={!presets.length && !sectionPresets.length}
+          onClick={() => download("beam-presets.json", serializePresets(presets, sectionPresets), "application/json")}>
           <FileDown className="h-3.5 w-3.5" /> Export
         </button>
         <button type="button" className="btn-ghost px-2 py-1 text-xs" data-testid="preset-import" onClick={() => file.current?.click()}>
@@ -87,7 +93,7 @@ export function BeamPresetsBar({ state, defaults, update }: { state: StructuralS
         </form>
       )}
       {message && <p className="text-xs text-muted" data-testid="preset-message">{message}</p>}
-      <p className="text-xs text-muted">A preset keeps this tab and the Loading tab (section, materials, span, supports, loads), saved in this browser; Export / Import move presets between browsers.</p>
+      <p className="text-xs text-muted">A preset keeps this tab and the Loading tab (section, materials, span, supports, loads), saved in this browser; Export / Import move presets (and the section presets saved from the sections below) between browsers.</p>
     </div>
   );
 }

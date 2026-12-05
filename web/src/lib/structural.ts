@@ -1461,6 +1461,183 @@ export function removeSegment(segments: SpanSegment[], k: number): SpanSegment[]
   return out;
 }
 
+/** What one segment (1 = the main section) is, resolved over the main section the way the tools get it. */
+type SegmentSection = { shape: string; start: SectionDims; end: SectionDims; tapered: boolean; drawing: ShearGeometry | null };
+
+function segmentSection(s: StructuralState, k: number): SegmentSection | null {
+  const g = s.design.segments[k];
+  const main = s.section;
+  const shape = k === 0 ? main.shape : g ? segmentShape(g, main.shape) : null;
+  if (shape === null) return null;
+  const tapered = !!g?.tapered && canTaper(shape);
+  return {
+    shape, tapered,
+    start: sectionDims({ ...main, ...(k > 0 && g ? g.start : {}), shape }),
+    end: tapered && g ? sectionDims({ ...main, ...g.end, shape }) : {},
+    drawing: shape === "thin_walled" ? copyGeometry(segmentGeometry(s, k)) : null,
+  };
+}
+
+/**
+ * State patch that gives segment `to` the section of segment `from` (0-based): shape, dimensions (start and end, tapered)
+ * and, for a Custom cross section, nodes and walls with their materials; never x_start / x_end. Segment 1 is the main
+ * section: copying into it writes `state.section` (and the taper end on the first segment), copying from it reads `state.section`.
+ */
+export function copySection(s: StructuralState, from: number, to: number): Partial<StructuralState> {
+  const src = from === to ? null : segmentSection(s, from);
+  const target = s.design.segments[to];
+  if (!src || !target) return {};
+  const { nodes: _n, walls: _w, ...rest } = target;
+  const segment: SpanSegment = to === 0
+    ? { ...rest, tapered: src.tapered, end: { ...src.end } } // its start stays empty: the main section is the start
+    : { ...rest, shape: src.shape, tapered: src.tapered, start: { ...src.start }, end: { ...src.end }, ...(src.drawing ?? {}) };
+  const design = { ...s.design, segments: s.design.segments.map((g, j) => (j === to ? segment : g)) };
+  return to === 0 ? { section: { ...s.section, ...src.start, shape: src.shape, ...(src.drawing ?? {}) }, design } : { design };
+}
+
+// ---------------- section presets: one section (not the whole setup) saved in this browser ----------------
+
+/** A saved section: shape and dimensions (nodes and walls for a Custom cross section) and the custom materials it uses. */
+export type SectionPreset = { name: string; section: SectionValues; materials: CustomMaterial[] };
+
+export const SECTION_PRESETS_KEY = "aa-section-presets";
+
+/** The section of segment `k` (0 = the main section) as a preset; its materials are the custom ones its walls use (and the main material for the main section). */
+export function sectionPresetOf(s: StructuralState, k: number, name: string): SectionPreset | null {
+  const src = segmentSection(s, k);
+  if (!src) return null;
+  const used = new Set([...(k === 0 ? [s.material] : []), ...(src.drawing?.walls ?? []).map((w) => w.material ?? "")]);
+  return {
+    name: name.trim(),
+    section: JSON.parse(JSON.stringify({ shape: src.shape, ...src.start, ...(src.drawing ?? {}) })),
+    materials: JSON.parse(JSON.stringify(s.customMaterials.filter((m) => used.has(m.name)))),
+  };
+}
+
+const sameMaterial = (a: CustomMaterial, b: CustomMaterial): boolean =>
+  a.E === b.E && a.nu === b.nu && a.rho === b.rho && a.yield_strength === b.yield_strength && a.f_t === b.f_t && a.f_c === b.f_c;
+
+/**
+ * `incoming` materials added to `list`: the same name and values is reused; the same name with other values is added under
+ * a free suffixed name ("Alu 2"; a suffixed copy with equal values from an earlier load is reused). `rename` maps each
+ * incoming name to the name it has in the new list.
+ */
+export function mergeMaterials(list: CustomMaterial[], incoming: CustomMaterial[]): { list: CustomMaterial[]; rename: Record<string, string> } {
+  const out = [...list];
+  const rename: Record<string, string> = {};
+  for (const m of incoming) {
+    const family = new RegExp(`^${m.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( \\d+)?$`);
+    const same = out.find((x) => x.name === m.name && sameMaterial(x, m)) ?? out.find((x) => family.test(x.name) && sameMaterial(x, m));
+    if (same) rename[m.name] = same.name;
+    else if (!out.some((x) => x.name === m.name)) { out.push({ ...m }); rename[m.name] = m.name; }
+    else {
+      const name = freeMaterialName(out.map((x) => x.name), m.name);
+      out.push({ ...m, name });
+      rename[m.name] = name;
+    }
+  }
+  return { list: out, rename };
+}
+
+/**
+ * State patch that applies a section preset to segment `k` (0 = the main section, written to `state.section`): the preset's
+ * custom materials are added to the list first (see mergeMaterials) and its walls follow any renaming. The preset is one
+ * section: a taper of that segment is switched off.
+ */
+export function applySectionPreset(s: StructuralState, k: number, preset: SectionPreset): Partial<StructuralState> {
+  const merged = mergeMaterials(s.customMaterials, preset.materials);
+  const { shape } = preset.section;
+  const dims = sectionDims(preset.section);
+  const drawing = shape === "thin_walled" ? cleanDrawing(preset.section.nodes, preset.section.walls) : null;
+  const walls = drawing?.walls.map((w) => (w.material && merged.rename[w.material] ? { ...w, material: merged.rename[w.material] } : { ...w }));
+  const geometry = drawing && walls ? { nodes: drawing.nodes.map((n) => ({ ...n })), walls } : {};
+  const patch: Partial<StructuralState> = merged.list.length !== s.customMaterials.length ? { customMaterials: merged.list } : {};
+  const segments = s.design.segments;
+  if (k === 0) {
+    const design = segments.length ? { ...s.design, segments: segments.map((g, j) => (j === 0 ? { ...g, tapered: false, end: {} } : g)) } : s.design;
+    return { ...patch, section: { ...s.section, ...dims, shape, ...geometry }, design };
+  }
+  if (!segments[k]) return patch;
+  const { nodes: _n, walls: _w, ...rest } = segments[k];
+  const segment: SpanSegment = { ...rest, shape, tapered: false, start: { ...dims }, end: {}, ...geometry };
+  return { ...patch, design: { ...s.design, segments: segments.map((g, j) => (j === k ? segment : g)) } };
+}
+
+/** A stored section preset with malformed parts dropped; null when it has no name, no shape or (Custom cross section) no valid drawing. */
+function cleanSectionPreset(v: unknown): SectionPreset | null {
+  if (!isObj(v) || typeof v.name !== "string" || !v.name.trim() || !isObj(v.section) || typeof v.section.shape !== "string" || !v.section.shape) return null;
+  const section: SectionValues = { shape: v.section.shape };
+  for (const [key, val] of Object.entries(v.section)) {
+    if (key === "shape" || key === "nodes" || key === "walls") continue;
+    if ((typeof val === "number" && Number.isFinite(val)) || typeof val === "string") section[key] = val;
+  }
+  if (section.shape === "thin_walled") {
+    const drawing = cleanDrawing(v.section.nodes, v.section.walls);
+    if (!drawing) return null;
+    Object.assign(section, drawing);
+  }
+  const materials: CustomMaterial[] = [];
+  for (const m of Array.isArray(v.materials) ? v.materials : []) {
+    if (!isObj(m) || typeof m.name !== "string" || !m.name.trim()) continue;
+    const clean = normalizeCustomMaterial(m, DEFAULT_CUSTOM_MATERIAL);
+    if (!materials.some((x) => x.name === clean.name)) materials.push(clean);
+  }
+  return { name: v.name.trim(), section, materials };
+}
+
+/**
+ * Section presets from stored or imported JSON: a bare list (the stored form) or the setup presets' export file (its
+ * `sectionPresets`; an old file without them gives an empty list). Malformed entries are skipped, a repeated name keeps
+ * the last; null if it is not a list.
+ */
+export function parseSectionPresets(v: unknown): SectionPreset[] | null {
+  let data = v;
+  if (typeof v === "string") {
+    try {
+      data = JSON.parse(v);
+    } catch {
+      return null;
+    }
+  }
+  const list = Array.isArray(data) ? data : isObj(data) ? (data.sectionPresets === undefined ? [] : data.sectionPresets) : null;
+  if (!Array.isArray(list)) return null;
+  let out: SectionPreset[] = [];
+  for (const item of list) {
+    const p = cleanSectionPreset(item);
+    if (p) out = upsertSectionPreset(out, p);
+  }
+  return out;
+}
+
+/** The list with `preset` added, or replacing the one of the same name in place. */
+export function upsertSectionPreset(list: SectionPreset[], preset: SectionPreset): SectionPreset[] {
+  const i = list.findIndex((p) => p.name === preset.name);
+  return i < 0 ? [...list, preset] : list.map((p, j) => (j === i ? preset : p));
+}
+
+/** Imported section presets merged into the list: an imported name replaces the existing one. */
+export const mergeSectionPresets = (list: SectionPreset[], imported: SectionPreset[]): SectionPreset[] => imported.reduce(upsertSectionPreset, list);
+
+export const deleteSectionPreset = (list: SectionPreset[], name: string): SectionPreset[] => list.filter((p) => p.name !== name);
+
+/** Section presets saved in this browser (empty when there are none or they cannot be read). */
+export function loadSectionPresets(): SectionPreset[] {
+  try {
+    const raw = localStorage.getItem(SECTION_PRESETS_KEY);
+    return raw ? (parseSectionPresets(raw) ?? []) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveSectionPresets(list: SectionPreset[]): void {
+  try {
+    localStorage.setItem(SECTION_PRESETS_KEY, JSON.stringify(list));
+  } catch {
+    /* private mode: just not remembered */
+  }
+}
+
 /** Linear interpolation of `ys` over ascending `xs` at x (clamped to the ends). */
 export function interpAt(x: number, xs: number[], ys: number[]): number {
   if (!xs.length || xs.length !== ys.length) return NaN;
@@ -1561,8 +1738,8 @@ export function parsePresets(v: unknown): BeamPreset[] | null {
 }
 
 /** The export file (also the stored form). */
-export function serializePresets(list: BeamPreset[]): string {
-  return JSON.stringify({ kind: PRESET_FILE_KIND, version: 1, presets: list }, null, 2);
+export function serializePresets(list: BeamPreset[], sectionPresets: SectionPreset[] = []): string {
+  return JSON.stringify({ kind: PRESET_FILE_KIND, version: 1, presets: list, ...(sectionPresets.length ? { sectionPresets } : {}) }, null, 2);
 }
 
 /** The list with `preset` added, or replacing the one of the same name in place. */
