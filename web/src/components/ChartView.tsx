@@ -54,7 +54,7 @@ export function ChartView({ chart }: { chart: ChartSpec }) {
         mode: s.mode,
         yaxis: s.axis === "y2" ? "y2" : "y",
         fill: s.fill ? "tozeroy" : undefined,
-        line: { color: s.color ?? undefined, width: 2.2, dash: s.dash ? "dash" : "solid" },
+        line: { color: s.color ?? undefined, width: s.width ?? 2.2, dash: s.dash ? "dash" : "solid" },
         marker: { size: s.mode === "markers" ? 10 : 6, color: s.color ?? undefined },
       });
     }

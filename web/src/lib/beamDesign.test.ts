@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  addSegment, beamGeometry, beamInputs, beamShearQ3, defaultState, deletePreset, designError, designInputs, interpAt, mergePresets, mergeState,
-  parsePresets, parseUsedModel, presetOf, presetState, removeSegment, resizeSegments, segmentError, serializePresets, shearInputs, spanSections,
-  stateDiff, upsertPreset, type BeamValues, type SpanSegment, type StructuralState,
+  addSegment, beamGeometry, beamInputs, beamShearQ3, defaultState, deleteCustomMaterial, deletePreset, designError, designInputs, interpAt, mergePresets,
+  mergeState, nearestDrawing, parsePresets, parseUsedModel, presetOf, presetState, removeSegment, renameCustomMaterial, resizeSegments, segmentError,
+  serializePresets, shearInputs, shearPreset, spanSections, stateDiff, upsertPreset, usedCustomNames, type BeamValues, type SpanSegment, type StructuralState,
 } from "./structural";
 
 const beam = (p: Partial<BeamValues> = {}): BeamValues => ({
@@ -194,6 +194,116 @@ describe("beam design: presets", () => {
     expect(junk.beam).toEqual({ ...defaults.beam, loads: [{ kind: "point", value: 0, x: 0, x_end: null }] });
     expect(junk.design).toEqual(defaults.design);
     expect(presetState(defaults, null)).toEqual(presetState(defaults, {}));
+  });
+});
+
+describe("beam design: a drawing per Custom cross section segment", () => {
+  const drawing = (w: number, extra = {}) => ({
+    nodes: [{ x2: 0, x3: 0 }, { x2: w, x3: 0 }, { x2: w, x3: 0.1 }],
+    walls: [{ i: 0, j: 1, h: 0.002, G: 81e9, ...extra }, { i: 1, j: 2, h: 0.003, G: 81e9 }],
+  });
+  const own = (k: number, s: StructuralState) => (spanSections(s)[k].start as Record<string, unknown>);
+  const mainDrawn = { ...defaults, section: { shape: "thin_walled", ...drawing(0.05) }, customMaterials: [{ ...defaults.customMaterials[0], name: "Alu" }] };
+  const twoCustom: StructuralState = {
+    ...mainDrawn,
+    design: { ...mainDrawn.design, varies: true, mode: "segments", segments: [
+      seg(0, 1), seg(1, 2, { shape: "thin_walled", ...drawing(0.08) }), seg(2, 4, { shape: "thin_walled", ...drawing(0.12, { material: "Alu" }) }),
+    ] },
+  };
+
+  it("sends the main drawing for segment 1 and each custom segment's own nodes and walls", () => {
+    expect(own(0, twoCustom)).toMatchObject({ shape: "thin_walled", ...drawing(0.05) });
+    expect(own(1, twoCustom)).toMatchObject({ shape: "thin_walled", ...drawing(0.08) });
+    expect(own(2, twoCustom)).toMatchObject({ shape: "thin_walled", ...drawing(0.12, { material: "Alu" }) });
+    expect(spanSections(twoCustom).map((g) => g.end)).toEqual([null, null, null]); // drawn walls never taper
+    expect(beamInputs(twoCustom).span_sections).toEqual(spanSections(twoCustom));
+    expect(shearInputs({ ...twoCustom, shear: { ...twoCustom.shear, source: "beam" } }).beam).toMatchObject({ span_sections: spanSections(twoCustom) });
+    expect(designError(twoCustom)).toBeNull();
+    // a segment of another shape next to a drawn main section sends no drawing of its own
+    const mixed = { ...twoCustom, design: { ...twoCustom.design, segments: [seg(0, 1), seg(1, 4, { shape: "circle", start: { radius: 0.05 } })] } };
+    expect(own(1, mixed)).toMatchObject({ shape: "circle", radius: 0.05 });
+  });
+
+  it("starts a segment's drawing as a copy of the nearest earlier custom section, else a later one, else the channel", () => {
+    const s = { ...twoCustom, design: { ...twoCustom.design, segments: [seg(0, 1), seg(1, 2), seg(2, 3, { shape: "thin_walled", ...drawing(0.12) }), seg(3, 4)] } };
+    const main = nearestDrawing(s, 1);
+    expect(main).toEqual(drawing(0.05)); // the main section is segment 1
+    expect(main.nodes).not.toBe((s.section.nodes as unknown[])); // a copy
+    expect(nearestDrawing(s, 3)).toEqual(drawing(0.12)); // the previous custom segment
+    const plain = { ...defaults, design: { ...defaults.design, segments: [seg(0, 1), seg(1, 2), seg(2, 4, { shape: "thin_walled", ...drawing(0.09) })] } };
+    expect(nearestDrawing(plain, 1)).toEqual(drawing(0.09)); // only a later one
+    expect(nearestDrawing({ ...plain, design: { ...plain.design, segments: [seg(0, 1), seg(1, 4)] } }, 1)).toEqual(shearPreset("channel"));
+  });
+
+  it("an old link's segment without a drawing of its own keeps the main section's; otherwise the default channel", () => {
+    const old = { ...mainDrawn, design: { ...mainDrawn.design, varies: true, mode: "segments" as const, segments: [seg(0, 1), seg(1, 4, { start: { thickness: 0.02 } })] } };
+    expect(own(1, old)).toMatchObject({ shape: "thin_walled", ...drawing(0.05) });
+    const noMain = withDesign({ varies: true, mode: "segments", segments: [seg(0, 1), seg(1, 4, { shape: "thin_walled" })] });
+    expect(own(1, noMain)).toMatchObject({ shape: "thin_walled", ...shearPreset("channel") });
+  });
+
+  it("round-trips through a shared link and a preset", () => {
+    const back = mergeState(defaults, JSON.parse(JSON.stringify(stateDiff(twoCustom, defaults))));
+    expect(back.design).toEqual(twoCustom.design);
+    expect(back.section).toMatchObject(twoCustom.section); // over the page's default dimensions
+    expect(back.customMaterials).toEqual(twoCustom.customMaterials);
+    expect(back.design.segments[0]).not.toHaveProperty("nodes");
+    const preset = JSON.parse(JSON.stringify(presetOf(twoCustom)));
+    expect(presetState(defaults, preset).design).toEqual(twoCustom.design);
+    expect(parsePresets(serializePresets([{ name: "p", state: preset }]))).toEqual([{ name: "p", state: preset }]);
+  });
+
+  it("drops malformed drawings, and a drawing on a segment that is not a Custom cross section", () => {
+    const bad = (extra: Record<string, unknown>) => mergeState(defaults, { design: { varies: true, mode: "segments", segments: [seg(0, 1), { ...seg(1, 4), shape: "thin_walled", ...extra }] } }).design.segments[1];
+    expect(bad(drawing(0.08))).toMatchObject(drawing(0.08));
+    for (const extra of [
+      { nodes: "x", walls: [] }, { nodes: drawing(0.1).nodes }, { nodes: [{ x2: 0 }], walls: drawing(0.1).walls }, { nodes: [null], walls: [] },
+      { nodes: drawing(0.1).nodes, walls: [{ i: 0, j: "1", h: 0.002, G: 81e9 }] }, { nodes: drawing(0.1).nodes, walls: [{ i: 0, j: 1, h: 0.002, material: 5 }] },
+    ]) {
+      const g = bad(extra);
+      expect(g).not.toHaveProperty("nodes");
+      expect(g).not.toHaveProperty("walls");
+      expect(g.shape).toBe("thin_walled");
+    }
+    // a missing G takes the default; the other entries are kept as they are
+    expect(bad({ nodes: drawing(0.1).nodes, walls: [{ i: 0, j: 1, h: 0.002 }] }).walls).toEqual([{ i: 0, j: 1, h: 0.002, G: 81e9 }]);
+    const other = mergeState(defaults, { design: { segments: [seg(0, 1), { ...seg(1, 4), shape: "circle", ...drawing(0.1) }] } }).design.segments[1];
+    expect(other).not.toHaveProperty("nodes");
+  });
+
+  it("folds a drawing carried by an old segment 1 into the main section, like its dimensions", () => {
+    const g0 = { ...seg(0, 2), shape: "thin_walled", ...drawing(0.07) };
+    const s = mergeState(defaults, JSON.parse(JSON.stringify({ design: { varies: true, mode: "segments", segments: [g0, seg(2, 4)] } })));
+    expect(s.section).toMatchObject({ shape: "thin_walled", ...drawing(0.07) });
+    expect(s.design.segments[0]).toEqual(seg(0, 2));
+    const off = mergeState(defaults, JSON.parse(JSON.stringify({ design: { varies: false, mode: "segments", segments: [g0, seg(2, 4)] } })));
+    expect(off.section).toEqual(defaults.section);
+    expect(off.design.segments[0]).toEqual(seg(0, 2));
+  });
+
+  it("checks each drawn segment before Python", () => {
+    const broken = { ...twoCustom, design: { ...twoCustom.design, segments: [seg(0, 1), seg(1, 2, { shape: "thin_walled", nodes: drawing(0.08).nodes, walls: [] }), seg(2, 4)] } };
+    expect(designError(broken)).toMatch(/^Segment 2: Add at least one wall/);
+    expect(designError({ ...broken, design: { ...broken.design, varies: false } })).toBeNull();
+  });
+
+  it("copies the drawing along when segments are added or resized", () => {
+    const one = resizeSegments([seg(0, 4), seg(0, 4, { shape: "thin_walled", ...drawing(0.08) })], 3, 4, {});
+    expect(one[2].walls).toEqual(drawing(0.08).walls);
+    expect(one[2].walls).not.toBe(one[1].walls);
+    expect(addSegment(one, 4, {})[3].nodes).toEqual(drawing(0.08).nodes);
+    expect(one[0]).not.toHaveProperty("nodes");
+  });
+
+  it("counts the walls' custom materials of segments, and renames and deletes them there", () => {
+    expect(usedCustomNames({ ...twoCustom, section: { shape: "i_beam" } })).toEqual(["Alu"]);
+    expect(usedCustomNames({ ...twoCustom, design: { ...twoCustom.design, segments: [seg(0, 4)] } })).toEqual([]);
+    const renamed = renameCustomMaterial(twoCustom, "Alu", "Zinc");
+    expect(renamed.design?.segments[2].walls?.[0].material).toBe("Zinc");
+    expect(renamed.design?.segments[1]).toBe(twoCustom.design.segments[1]);
+    const two = { ...twoCustom, customMaterials: [...twoCustom.customMaterials, { ...twoCustom.customMaterials[0], name: "Zinc" }] };
+    expect(deleteCustomMaterial(two, "Alu", "Steel").design?.segments[2].walls?.[0].material).toBe("");
+    expect(renameCustomMaterial(defaults, "Custom", "Alu")).not.toHaveProperty("design");
   });
 });
 

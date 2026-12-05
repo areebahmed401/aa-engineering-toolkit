@@ -52,8 +52,13 @@ export type HoleKind = "circle" | "rect";
 export type WebHole = { kind: HoleKind; x: number; y: number; diameter: number; length: number; height: number; count: number; spacing: number };
 /** Dimensions of one span section, laid over the main section (its shape, material and drawn walls always come from there). */
 export type SectionDims = Record<string, unknown>;
-/** `shape` absent = the main section's shape. */
-export type SpanSegment = { x_start: number; x_end: number; tapered: boolean; shape?: string; start: SectionDims; end: SectionDims };
+/**
+ * `shape` absent = the main section's shape. `nodes` / `walls`: the segment's own drawing when its shape is "thin_walled"
+ * (segments 2 … N; segment 1 is the main section); absent = the main section's drawing, else the default channel.
+ */
+export type SpanSegment = {
+  x_start: number; x_end: number; tapered: boolean; shape?: string; start: SectionDims; end: SectionDims; nodes?: ShearNode[]; walls?: ShearWall[];
+};
 export type DesignMode = "taper" | "segments";
 /** Section along the span: off (`varies` false) = the main section everywhere; holes apply either way. */
 export type DesignValues = { varies: boolean; mode: DesignMode; taperEnd: SectionDims; segments: SpanSegment[]; holes: WebHole[] };
@@ -122,23 +127,42 @@ function mapWallMaterials(section: SectionValues, f: (m: string) => string): Sec
   return { ...section, walls: (section.walls as ShearWall[]).map((w) => (f(w.material ?? "") === (w.material ?? "") ? w : { ...w, material: f(w.material ?? "") })) };
 }
 
+/** The same for the walls drawn in the segments of the beam design (the design object itself when nothing changes). */
+function mapSegmentMaterials(design: DesignValues, f: (m: string) => string): DesignValues {
+  let changed = false;
+  const segments = design.segments.map((g) => {
+    if (!g.walls) return g;
+    const walls = g.walls.map((w) => (f(w.material ?? "") === (w.material ?? "") ? w : { ...w, material: f(w.material ?? "") }));
+    if (walls.every((w, i) => w === g.walls![i])) return g;
+    changed = true;
+    return { ...g, walls };
+  });
+  return changed ? { ...design, segments } : design;
+}
+
 /** Renaming a custom material carries the main material and the walls that use it along. */
 export function renameCustomMaterial(s: StructuralState, from: string, to: string): Partial<StructuralState> {
   if (from === to) return {};
+  const rename = (m: string) => (m === from ? to : m);
+  const design = mapSegmentMaterials(s.design, rename);
   return {
     customMaterials: s.customMaterials.map((m) => (m.name === from ? { ...m, name: to } : m)),
     material: s.material === from ? to : s.material,
-    section: mapWallMaterials(s.section, (m) => (m === from ? to : m)),
+    section: mapWallMaterials(s.section, rename),
+    ...(design !== s.design ? { design } : {}),
   };
 }
 
 /** Deleting a custom material (never the last one): walls that used it fall back to the main material, the main material to `fallback`. */
 export function deleteCustomMaterial(s: StructuralState, name: string, fallback: string): Partial<StructuralState> {
   if (s.customMaterials.length <= 1) return {};
+  const drop = (m: string) => (m === name ? "" : m);
+  const design = mapSegmentMaterials(s.design, drop);
   return {
     customMaterials: s.customMaterials.filter((m) => m.name !== name),
     material: s.material === name ? fallback : s.material,
-    section: mapWallMaterials(s.section, (m) => (m === name ? "" : m)),
+    section: mapWallMaterials(s.section, drop),
+    ...(design !== s.design ? { design } : {}),
   };
 }
 
@@ -161,7 +185,13 @@ export function sectionMaterials(s: StructuralState): string[] {
 /** Custom materials that the section refers to (main material and walls): their values travel in a shared link. */
 export function usedCustomNames(s: StructuralState): string[] {
   const custom = new Set(s.customMaterials.map((m) => m.name));
-  return sectionMaterials(s).filter((n) => custom.has(n));
+  return [...new Set([...sectionMaterials(s), ...segmentMaterials(s)])].filter((n) => custom.has(n));
+}
+
+/** Materials of the walls drawn in the custom segments 2 … N. */
+function segmentMaterials(s: StructuralState): string[] {
+  return s.design.segments.flatMap((g, k) =>
+    k > 0 && segmentShape(g, s.section.shape) === "thin_walled" ? segmentGeometry(s, k).walls.map((w) => w.material || s.material) : []);
 }
 
 /** Short name of the section for headings: the profile, or the shape in words. */
@@ -1209,15 +1239,37 @@ export function defaultDesign(): DesignValues {
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const finite = (v: unknown, fallback: number): number => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
 
+/** A stored drawing (nodes and walls); null when either is missing or has a malformed entry (the whole drawing is then dropped). */
+function cleanDrawing(nodes: unknown, walls: unknown): ShearGeometry | null {
+  if (!Array.isArray(nodes) || !Array.isArray(walls)) return null;
+  const ns: ShearNode[] = [];
+  for (const n of nodes) {
+    if (!isObj(n) || !Number.isFinite(n.x2) || !Number.isFinite(n.x3)) return null;
+    ns.push({ x2: n.x2 as number, x3: n.x3 as number });
+  }
+  const ws: ShearWall[] = [];
+  for (const w of walls) {
+    if (!isObj(w) || !Number.isFinite(w.i) || !Number.isFinite(w.j) || !Number.isFinite(w.h)) return null;
+    if (w.G !== undefined && !Number.isFinite(w.G)) return null;
+    if (w.material !== undefined && typeof w.material !== "string") return null;
+    ws.push({ i: w.i as number, j: w.j as number, h: w.h as number, G: (w.G as number | undefined) ?? SHEAR_G, ...(w.material !== undefined ? { material: w.material as string } : {}) });
+  }
+  return { nodes: ns, walls: ws };
+}
+
 /** Design state from a (possibly partial) decoded link; malformed entries fall back to the defaults. */
 export function normalizeDesign(v: unknown, defaults: DesignValues): DesignValues {
   if (!isObj(v)) return defaults;
   const segments = Array.isArray(v.segments)
-    ? v.segments.filter(isObj).map((g) => ({
-      x_start: finite(g.x_start, 0), x_end: finite(g.x_end, 0), tapered: g.tapered === true,
-      ...(typeof g.shape === "string" ? { shape: g.shape } : {}),
-      start: isObj(g.start) ? g.start : {}, end: isObj(g.end) ? g.end : {},
-    }))
+    ? v.segments.filter(isObj).map((g) => {
+      const drawing = g.shape === "thin_walled" ? cleanDrawing(g.nodes, g.walls) : null; // only a drawn segment keeps its drawing
+      return {
+        x_start: finite(g.x_start, 0), x_end: finite(g.x_end, 0), tapered: g.tapered === true,
+        ...(typeof g.shape === "string" ? { shape: g.shape } : {}),
+        start: isObj(g.start) ? g.start : {}, end: isObj(g.end) ? g.end : {},
+        ...(drawing ?? {}),
+      };
+    })
     : defaults.segments;
   const holes = Array.isArray(v.holes)
     ? v.holes.filter(isObj).map((h): WebHole => ({
@@ -1250,6 +1302,32 @@ function withDims(main: SectionValues, dims: SectionDims, shape: string = main.s
 /** Shape of segment `g`: its own choice, or the main section's. */
 export const segmentShape = (g: SpanSegment, mainShape: string): string => g.shape ?? mainShape;
 
+/**
+ * Nodes and walls of a custom (thin_walled) segment: segment 1 is the main section; the others use their own drawing, or
+ * (none stored: an old link, a fresh segment) the main section's when it is drawn, else the default channel.
+ */
+export function segmentGeometry(s: StructuralState, k: number): ShearGeometry {
+  const g = s.design.segments[k];
+  if (k > 0 && g?.nodes && g.walls) return { nodes: g.nodes, walls: g.walls };
+  return thinWalledGeometry(s.section);
+}
+
+const copyGeometry = (g: ShearGeometry): ShearGeometry => ({ nodes: g.nodes.map((n) => ({ ...n })), walls: g.walls.map((w) => ({ ...w })) });
+/** `{ nodes, walls }` copies of a segment's own drawing, or nothing (for spreading into a copy of the segment). */
+const ownDrawing = (g: SpanSegment): Partial<SpanSegment> => (g.nodes && g.walls ? copyGeometry({ nodes: g.nodes, walls: g.walls }) : {});
+
+/**
+ * Drawing a segment gets when its shape becomes "thin_walled": a copy of the nearest earlier custom section (the main
+ * section counts as segment 1), else the nearest later one, else the default channel.
+ */
+export function nearestDrawing(s: StructuralState, k: number): ShearGeometry {
+  const custom = (j: number) => (j === 0 ? s.section.shape : segmentShape(s.design.segments[j], s.section.shape)) === "thin_walled";
+  const n = s.design.segments.length;
+  for (let j = k - 1; j >= 0; j--) if (custom(j)) return copyGeometry(segmentGeometry(s, j));
+  for (let j = k + 1; j < n; j++) if (custom(j)) return copyGeometry(segmentGeometry(s, j));
+  return copyGeometry(shearPreset("channel"));
+}
+
 /** Tapered (`varies continuously`) only when the user chose it and the shape can taper; otherwise segments. */
 export const designMode = (s: StructuralState): DesignMode => (s.design.mode === "taper" && canTaper(s.section.shape) ? "taper" : "segments");
 
@@ -1264,7 +1342,8 @@ export function spanSections(s: StructuralState): Record<string, unknown>[] {
     if (k === 0) return { x_start: g.x_start, x_end: g.x_end, start: main, end: g.tapered && canTaper(main.shape) ? withDims(main, g.end) : null };
     const shape = segmentShape(g, main.shape);
     return {
-      x_start: g.x_start, x_end: g.x_end, start: withDims(main, g.start, shape),
+      x_start: g.x_start, x_end: g.x_end,
+      start: shape === "thin_walled" ? { ...withDims(main, g.start, shape), ...segmentGeometry(s, k) } : withDims(main, g.start, shape), // a drawn segment: its own nodes and walls
       end: g.tapered && canTaper(shape) ? withDims(main, g.end, shape) : null,
     };
   });
@@ -1309,12 +1388,20 @@ export function designError(s: StructuralState): string | null {
   if (!(s.beam.length > 0)) return "The span L must be positive.";
   const custom = customSectionError(s.section);
   if (custom) return custom;
-  return s.design.varies && designMode(s) === "segments" ? segmentError(s.design.segments, s.beam.length) : null;
+  if (!s.design.varies || designMode(s) !== "segments") return null;
+  const covered = segmentError(s.design.segments, s.beam.length);
+  if (covered) return covered;
+  for (let k = 1; k < s.design.segments.length; k++) {
+    if (segmentShape(s.design.segments[k], s.section.shape) !== "thin_walled") continue;
+    const drawn = shearError(segmentGeometry(s, k));
+    if (drawn) return `Segment ${k + 1}: ${drawn}`;
+  }
+  return null;
 }
 
-/** Segment 1 without its own shape and dimensions (they are the main section's). */
+/** Segment 1 without its own shape, dimensions and drawing (they are the main section's). */
 function asMainSegment(g: SpanSegment): SpanSegment {
-  const { shape: _s, ...rest } = g;
+  const { shape: _s, nodes: _n, walls: _w, ...rest } = g;
   return { ...rest, start: {} };
 }
 
@@ -1326,8 +1413,10 @@ export function foldFirstSegment(section: SectionValues, design: DesignValues): 
   const [g0, ...rest] = design.segments;
   if (!g0 || (g0.shape === undefined && !Object.keys(g0.start).length)) return { section, design };
   const active = design.varies && (design.mode === "segments" || !canTaper(section.shape));
+  const shape = segmentShape(g0, section.shape);
+  const own = shape === "thin_walled" && g0.nodes && g0.walls ? { nodes: g0.nodes, walls: g0.walls } : {}; // its own drawing, too
   return {
-    section: active ? withDims(section, g0.start, segmentShape(g0, section.shape)) : section,
+    section: active ? { ...withDims(section, g0.start, shape), ...own } : section,
     design: { ...design, segments: [asMainSegment(g0), ...rest] },
   };
 }
@@ -1346,7 +1435,7 @@ export function resizeSegments(segments: SpanSegment[], n: number, L: number, ma
       const last = out[k - 1]; // undefined only for segment 1 of an empty list
       g = !last ? { x_start: 0, x_end: 0, tapered: false, start: {}, end: {} }
         : k - 1 === 0 ? { ...last, start: { ...mainDims }, end: last.tapered ? { ...mainDims, ...last.end } : { ...mainDims } }
-          : { ...last, start: { ...last.start }, end: { ...last.end } };
+          : { ...last, start: { ...last.start }, end: { ...last.end }, ...ownDrawing(last) };
     }
     out.push({ ...g, x_start: at((L * k) / count), x_end: at((L * (k + 1)) / count) });
   }
@@ -1359,7 +1448,7 @@ export function addSegment(segments: SpanSegment[], L: number, dims: SectionDims
   if (!segments.length) return [{ x_start: 0, x_end: L, tapered: false, start: { ...dims }, end: { ...dims } }];
   const last = segments[segments.length - 1];
   const mid = Number(((last.x_start + last.x_end) / 2).toPrecision(12));
-  return [...segments.slice(0, -1), { ...last, x_end: mid }, { ...last, x_start: mid, start: { ...last.start }, end: { ...last.end } }];
+  return [...segments.slice(0, -1), { ...last, x_end: mid }, { ...last, x_start: mid, start: { ...last.start }, end: { ...last.end }, ...ownDrawing(last) }];
 }
 
 /** Segments without number k; its neighbour takes over its length so the span stays covered. */

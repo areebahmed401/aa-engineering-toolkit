@@ -28,6 +28,7 @@ class Series:
     fill: bool = False      # fill to zero (shear/moment diagrams)
     dash: bool = False
     color: str | None = None
+    width: float | None = None  # line width (None: the front end's default)
 
     def __post_init__(self):
         self.x = _clean(self.x)
@@ -78,7 +79,7 @@ class Chart:
                 style = {"lines": "-", "markers": "o", "lines+markers": "o-"}[s.mode]
                 x = np.array(s.x, dtype=float)
                 y = np.array(s.y, dtype=float)
-                target.plot(x, y, style, label=s.name, ls="--" if s.dash else None, color=s.color)
+                target.plot(x, y, style, label=s.name, ls="--" if s.dash else None, color=s.color, lw=s.width)
                 if s.fill:
                     target.fill_between(x, y, alpha=0.15, color=s.color)
             ax.set(title=self.title, xlabel=f"{self.x_label} [{self.x_unit}]" if self.x_unit else self.x_label,

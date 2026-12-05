@@ -63,6 +63,7 @@ export type ChartSeries = {
   fill: boolean;
   dash: boolean;
   color: string | null;
+  width?: number | null;
 };
 
 export type ChartShape = { points: [number, number][]; hole: boolean };

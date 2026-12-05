@@ -189,6 +189,20 @@ test("beam tab shows bending stress across the section; cantilever hogs (top in 
   await expect(page.getByTestId("stress-top-value")).not.toHaveText(atWall);
 });
 
+test("loading on a default beam shows the four along-the-beam charts and a finite load factor", async () => {
+  await page.goto("./#/"); // fresh default inputs
+  await page.goto("./#/structural?tab=beam");
+  await page.getByTestId("calculate").click();
+  for (const id of ["stress_along", "moment_capacity", "shear_capacity", "utilisation"]) {
+    await expect(page.locator(`[data-testid="chart-${id}"] .main-svg`).first()).toBeVisible();
+  }
+  await expect(page.locator('[data-testid="chart-stress_envelope"]')).toHaveCount(0);
+  const lf = await page.getByTestId("result-load_factor").locator(".font-mono").innerText();
+  expect(Number.isFinite(parseFloat(lf))).toBe(true);
+  expect(parseFloat(lf)).toBeGreaterThan(0);
+  await expect(page.getByTestId("result-governing").locator(".font-mono")).toHaveText(/bending|shear/);
+});
+
 test("shear flow tab: channel plot, shear centre and steps; canvas editing; closed box steps view; link round-trips", async () => {
   await page.goto("./#/"); // unmount the page so earlier tests' inputs do not carry over
   await page.goto("./#/structural?tab=shear");
