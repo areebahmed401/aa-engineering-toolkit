@@ -41,6 +41,7 @@ test("segments with a taper and a hole reach the Loading tab", async () => {
   await expect(page.getByTestId("segment-0-shape")).toHaveValue("i_beam");
   await expect(page.getByTestId("dimension-fields")).toHaveCount(0);
   await page.getByTestId("design-segment-count").fill("2");
+  await page.getByTestId("segment-1-header").click(); // an accordion: only the open segment shows its fields
   await expect(page.getByTestId("segment-1-x_start")).toHaveValue("1000");
   await page.getByTestId("segment-1-tapered").check();
   await page.getByTestId("segment-1-end-height").fill("100"); // clear web height 200 → 100 mm
@@ -96,6 +97,7 @@ test("a preset restores the span, the segments and the loads", async () => {
   await page.getByTestId("field-length").fill("3000");
   await page.getByTestId("design-mode-segments").click();
   await page.getByTestId("design-segment-count").fill("2");
+  await page.getByTestId("segment-1-header").click();
   await expect(page.getByTestId("segment-1-x_start")).toHaveValue("1500");
   await page.getByTestId("segment-1-shape").selectOption("rectangular_tube");
 
@@ -117,6 +119,7 @@ test("a preset restores the span, the segments and the loads", async () => {
   await page.getByTestId("preset-select").selectOption("test preset");
   await expect(page.getByTestId("field-length")).toHaveValue("3000");
   await expect(page.getByTestId("design-mode-segments")).toHaveAttribute("aria-checked", "true");
+  await page.getByTestId("segment-1-header").click();
   await expect(page.getByTestId("segment-1-shape")).toHaveValue("rectangular_tube");
   await page.getByTestId("tab-beam").click();
   await expect(page.getByTestId("loading-length")).toContainText("3000 mm");
@@ -143,6 +146,7 @@ test("each segment can be a Custom cross section with its own drawing", async ()
   await page.getByTestId("design-mode-segments").click();
   await page.getByTestId("design-segment-count").fill("2");
   const seg = page.getByTestId("segment-1");
+  await seg.getByTestId("segment-1-header").click();
   await expect(seg.getByTestId("segment-1-x_start")).toHaveValue("1000");
 
   // a Custom cross section is offered for every segment; it starts as a copy of the main drawing and has its own editor
@@ -189,5 +193,57 @@ test("each segment can be a Custom cross section with its own drawing", async ()
   await expect.poll(aspect).toBeCloseTo(1, 1); // segment 2: 100 x 100 mm
   await page.getByTestId("shear-x-value").fill("500");
   await expect.poll(aspect).toBeCloseTo(0.5, 1); // segment 1: the main channel, 50 x 100 mm
+  await expect(page.getByTestId("run-error")).toHaveCount(0);
+});
+
+test("segments are an accordion; a section can be copied and saved as a section preset", async () => {
+  await page.goto("./#/");
+  await page.evaluate(() => localStorage.clear());
+  await page.goto("./#/structural?tab=section");
+  await page.getByTestId("design-mode-segments").click();
+  await page.getByTestId("design-segment-count").fill("3");
+  const header = (k: number) => page.getByTestId(`segment-${k}-header`);
+  const body = (k: number) => page.getByTestId(`segment-${k}-body`);
+
+  // one line per segment; exactly one body open, segment 1 first
+  await expect(header(0)).toContainText("Segment 1 · 0–");
+  await expect(header(1)).toContainText("Segment 2 · ");
+  await expect(header(2)).toContainText("–2000 mm · I-beam");
+  await expect(header(0)).toHaveAttribute("aria-expanded", "true");
+  await expect(header(1)).toHaveAttribute("aria-expanded", "false");
+  await expect(body(0)).toBeVisible();
+  await expect(body(1)).toHaveCount(0);
+  await expect(body(2)).toHaveCount(0);
+  await header(1).click();
+  await expect(body(1)).toBeVisible();
+  await expect(body(0)).toHaveCount(0);
+  await expect(body(2)).toHaveCount(0);
+  await expect(header(0)).toHaveAttribute("aria-expanded", "false");
+  await expect(header(1)).toHaveAttribute("aria-expanded", "true");
+
+  // segment 2 becomes a rectangular tube; copy it into segment 3 (the x range stays)
+  await page.getByTestId("segment-1-shape").selectOption("rectangular_tube");
+  await expect(header(1)).toContainText("Rectangular tube");
+  await expect(header(2)).not.toContainText("Rectangular tube");
+  await header(2).click();
+  await expect(body(1)).toHaveCount(0);
+  await page.getByTestId("segment-2-copy").selectOption({ label: "Segment 2" });
+  await expect(header(2)).toContainText("Rectangular tube");
+  await expect(header(2)).toContainText("–2000 mm");
+  await expect(page.getByTestId("segment-2-shape")).toHaveValue("rectangular_tube");
+
+  // save segment 2's section as the preset "S2" and load it into segment 1 (the main section)
+  await header(1).click();
+  await page.getByTestId("segment-1-section-preset-save").click();
+  await page.getByTestId("segment-1-section-preset-name").fill("S2");
+  await page.getByTestId("segment-1-section-preset-save-confirm").click();
+  await expect(page.getByTestId("segment-1-section-preset-message")).toContainText("Saved");
+  await header(0).click();
+  await expect(header(0)).not.toContainText("Rectangular tube");
+  await page.getByTestId("segment-0-section-preset-select").selectOption("S2");
+  await expect(header(0)).toContainText("Rectangular tube");
+  await expect(page.getByTestId("segment-0-shape")).toHaveValue("rectangular_tube");
+  await expect(page.getByTestId("design-segment-error")).toHaveCount(0);
+  await expect(page.getByTestId("beam-preview")).toBeVisible();
   await expect(page.getByTestId("run-error")).toHaveCount(0);
 });

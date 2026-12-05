@@ -10,13 +10,14 @@ import { NumberInput, type Conversion } from "../components/NumberInput";
 import { cn } from "../components/ui";
 import { useEngine } from "../lib/engine";
 import {
-  addCustomMaterial, canTaper, deleteCustomMaterial, designMode, makeView, nearestDrawing, NEW_MATERIAL, renameCustomMaterial, resizeSegments, saveCustomMaterials,
-  sectionDims, segmentError, segmentShape, usedCustomNames, wallThicknessPx,
+  addCustomMaterial, canTaper, copySection, deleteCustomMaterial, designMode, makeView, nearestDrawing, NEW_MATERIAL, renameCustomMaterial, resizeSegments, saveCustomMaterials,
+  sectionDims, segmentError, segmentGeometry, segmentShape, usedCustomNames, wallThicknessPx,
   type DesignMode, type DesignValues, type HoleKind, type Point, type SectionDims, type ShapeMeta, type ShearGeometry,
   type SpanSegment, type StructuralState, type WebHole,
 } from "../lib/structural";
 import type { ChartSpec, RunResponse } from "../lib/types";
 import { formatNumber, type Units } from "../lib/units";
+import { SectionPresetControls } from "./BeamSectionPresets";
 import { SegmentDrawing } from "./SegmentDrawing";
 import { Card, ErrorBox, unitConv } from "./structuralShared";
 
@@ -109,6 +110,33 @@ function sectionDepth(section: StructuralState["section"]): number {
 const HOLE_LABEL: Record<HoleKind, string> = { circle: "Circle", rect: "Rectangular / square" };
 
 const dimFieldsOf = (meta: ShapeMeta, sh: string) => (meta.fields[sh] ?? []).filter(([n]) => n !== "nodes" && n !== "walls");
+
+/** "b 100, tf 10, …" for the shape's dimensions (the symbol is the last word of the field label), or the catalogue profile. */
+function dimsText(fields: [string, string][], dims: SectionDims, conv: Conversion): string {
+  return fields.map(([name, label]) => {
+    const v = dims[name];
+    if (name === "profile") return String(v ?? "");
+    const symbol = label.replace(/s*(.*)s*$/, "").split(" ").pop();
+    return `${symbol} ${formatNumber(typeof v === "number" ? conv.fromSI(v) : v)}`;
+  }).join(", ");
+}
+
+/** One line for the header of segment k (0-based): "Segment 2 · 1000–2000 mm · I-beam b 100, … → b 100, … mm". */
+function segmentSummary(state: StructuralState, k: number, meta: ShapeMeta, small: Conversion, span: Conversion): string {
+  const g = state.design.segments[k];
+  const shape = k === 0 ? state.section.shape : segmentShape(g, state.section.shape);
+  const range = `${formatNumber(span.fromSI(g.x_start))}–${formatNumber(span.fromSI(g.x_end))} ${span.unit}`;
+  let what: string;
+  if (shape === "thin_walled") what = `Custom cross section (${segmentGeometry(state, k).walls.length} walls)`;
+  else {
+    const fields = dimFieldsOf(meta, shape);
+    const tapered = g.tapered && canTaper(shape);
+    const dims = dimsText(fields, { ...state.section, ...(k === 0 ? {} : g.start) }, small)
+      + (tapered ? ` → ${dimsText(fields, { ...state.section, ...g.end }, small)}` : "");
+    what = `${meta.labels[shape] ?? shape} ${dims}${fields.some(([n]) => n !== "profile") ? ` ${small.unit}` : ""}`.trim();
+  }
+  return `Segment ${k + 1} · ${range} · ${what}`;
+}
 
 /** Design patches applied over the current design. */
 function designSetter(update: Update) {
@@ -274,6 +302,7 @@ export function SectionsCard({ state, update, meta, profiles, units, errors }: {
   const mode: AlongMode = d.varies ? designMode(state) : "constant";
   const segErr = mode === "segments" ? segmentError(d.segments, L) : null;
   const setDesign = designSetter(update);
+  const [openSeg, setOpenSeg] = useState(0); // accordion: the one segment shown open (segment 1 first)
   const setDim = (name: string, v: unknown) => update((s) => ({ section: { ...s.section, [name]: v } }));
   const setSeg = (k: number, p: Partial<SpanSegment> | ((g: SpanSegment) => Partial<SpanSegment>)) =>
     setDesign((x) => ({ segments: x.segments.map((g, j) => (j === k ? { ...g, ...(typeof p === "function" ? p(g) : p) } : g)) }));
@@ -336,6 +365,7 @@ export function SectionsCard({ state, update, meta, profiles, units, errors }: {
     return (
       <Card title={mode === "constant" ? "Section" : "Sections"}>
         {shapeGrid}
+        <SectionPresetControls state={state} k={0} update={update} prefix="main" />
         {mode === "taper" && <p className="mb-2 mt-5 text-xs font-semibold text-muted">Start section (x = 0)</p>}
         <div className={mode === "taper" ? "" : "mt-5"}>{mainFields}</div>
         {mode === "taper" && (
@@ -350,6 +380,7 @@ export function SectionsCard({ state, update, meta, profiles, units, errors }: {
     );
   }
 
+  const openK = Math.min(openSeg, d.segments.length - 1);
   return (
     <Card title="Sections">
       <div className="space-y-2">
@@ -358,9 +389,17 @@ export function SectionsCard({ state, update, meta, profiles, units, errors }: {
           const gFields = dimFieldsOf(meta, gShape);
           const gTaper = canTaper(gShape);
           const start = k === 0 ? main : g.start;
+          const isOpen = k === openK;
           return (
             <div key={k} className="rounded-lg bg-bg p-3" data-testid={`segment-${k}`}>
-              <p className="mb-2 text-xs font-semibold text-muted">Segment {k + 1}{k === 0 ? " · main section" : ""}</p>
+              <button type="button" className={cn("flex w-full items-start gap-1.5 text-left text-xs font-semibold hover:text-ink", isOpen ? "text-ink" : "text-muted")}
+                aria-expanded={isOpen} data-testid={`segment-${k}-header`} onClick={() => setOpenSeg(k)}>
+                {isOpen ? <ChevronDown className="mt-0.5 h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
+                <span>{segmentSummary(state, k, meta, small, span)}</span>
+              </button>
+              {isOpen && (
+              <div className="mt-2" data-testid={`segment-${k}-body`}>
+              {k === 0 && <p className="mb-2 text-xs text-muted">Main section: the other tabs use this shape and these dimensions.</p>}
               <div className="grid grid-cols-2 gap-2">
                 <NumberInput label="From x" value={g.x_start} conv={span} min={0} testId={`segment-${k}-x_start`} onChange={(v) => setSeg(k, { x_start: v ?? 0 })} />
                 <NumberInput label="To x" value={g.x_end} conv={span} min={0} testId={`segment-${k}-x_end`} onChange={(v) => setSeg(k, { x_end: v ?? 0 })} />
@@ -372,6 +411,17 @@ export function SectionsCard({ state, update, meta, profiles, units, errors }: {
                   {meta.shapes.map((sh) => <option key={sh} value={sh}>{meta.labels[sh] ?? sh}</option>)}
                 </select>
               </label>
+              {d.segments.length > 1 && (
+                <label className="mt-2 flex items-center gap-2 text-xs">
+                  Copy from
+                  <select className="input w-auto py-1 text-xs" value="" aria-label={`Copy a section into segment ${k + 1}`} data-testid={`segment-${k}-copy`}
+                    onChange={(e) => { const from = Number(e.target.value); if (e.target.value !== "") update((s) => copySection(s, from, k)); }}>
+                    <option value="">Copy from…</option>
+                    {d.segments.map((_, j) => (j === k ? null : <option key={j} value={j}>Segment {j + 1}</option>))}
+                  </select>
+                </label>
+              )}
+              <SectionPresetControls state={state} k={k} update={update} prefix={`segment-${k}`} />
               <label className="mt-2 flex items-center gap-2 text-xs">
                 <input type="checkbox" className="accent-primary" checked={g.tapered && gTaper} disabled={!gTaper} data-testid={`segment-${k}-tapered`}
                   onChange={(e) => { const on = e.target.checked; setSeg(k, (old) => ({ tapered: on, ...(on && !Object.keys(old.end).length ? { end: { ...(k === 0 ? main : old.start) } } : {}) })); }} />
@@ -388,6 +438,8 @@ export function SectionsCard({ state, update, meta, profiles, units, errors }: {
                   <DimFields fields={gFields} dims={g.end} fallback={{ ...main, ...start }} profiles={profiles} conv={small} testId={`segment-${k}-end`}
                     onChange={(n, v) => setSeg(k, (old) => ({ end: { ...old.end, [n]: v } }))} />
                 </>
+              )}
+              </div>
               )}
             </div>
           );
