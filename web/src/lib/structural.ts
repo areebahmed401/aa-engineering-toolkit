@@ -1262,7 +1262,8 @@ export function normalizeDesign(v: unknown, defaults: DesignValues): DesignValue
   if (!isObj(v)) return defaults;
   const segments = Array.isArray(v.segments)
     ? v.segments.filter(isObj).map((g) => {
-      const drawing = g.shape === "thin_walled" ? cleanDrawing(g.nodes, g.walls) : null; // only a drawn segment keeps its drawing
+      // only a drawn segment keeps its drawing; no shape = the main section's shape, which may be the drawn one
+      const drawing = g.shape === "thin_walled" || g.shape === undefined ? cleanDrawing(g.nodes, g.walls) : null;
       return {
         x_start: finite(g.x_start, 0), x_end: finite(g.x_end, 0), tapered: g.tapered === true,
         ...(typeof g.shape === "string" ? { shape: g.shape } : {}),

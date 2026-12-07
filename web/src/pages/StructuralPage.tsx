@@ -528,7 +528,11 @@ function BeamTab({ state, update, response, units, onEditSection }: {
       </div>
 
       {geoErr && <p className="text-sm text-fail" data-testid="beam-section-error">{geoErr} Edit the beam in tab 1.</p>}
-      <BeamResults response={det.status === "mechanism" || geoErr ? null : response} state={state} units={units} />
+      {Object.keys(lerr).length > 0 && !geoErr && (
+        <p className="text-sm text-fail" data-testid="beam-load-error">Results are hidden until the loads above are valid.</p>
+      )}
+      {/* inputs with an error are not recalculated: hide the last results rather than show another beam's numbers */}
+      <BeamResults response={det.status === "mechanism" || geoErr || Object.keys(lerr).length > 0 ? null : response} state={state} units={units} />
     </div>
   );
 }
