@@ -115,8 +115,9 @@ test("a preset restores the span, the segments and the loads", async () => {
   await page.getByTestId("field-length").fill("5000");
   await page.getByTestId("design-mode-constant").click();
   await expect(page.getByTestId("segment-1")).toHaveCount(0);
-  await page.getByTestId("preset-select").selectOption("");
-  await page.getByTestId("preset-select").selectOption("test preset");
+  // the preset is still selected: Reload brings it back (picking the same name fires no change)
+  await page.getByTestId("preset-reload").click();
+  await expect(page.getByTestId("preset-message")).toContainText('Loaded "test preset"');
   await expect(page.getByTestId("field-length")).toHaveValue("3000");
   await expect(page.getByTestId("design-mode-segments")).toHaveAttribute("aria-checked", "true");
   await page.getByTestId("segment-1-header").click();
@@ -313,4 +314,21 @@ test("the beam slider picks the section at x on Loading, Beam design and Shear f
   await expect(page.getByTestId("shear-x-value")).toHaveValue("1500");
   await expect(page.getByTestId("results")).toBeVisible();
   await expect(page.getByTestId("run-error")).toHaveCount(0);
+});
+
+test("a load with an error hides the last results instead of showing another beam's numbers", async () => {
+  await page.evaluate(() => localStorage.clear());
+  await page.goto("./#/structural?tab=section");
+  await page.getByTestId("field-length").fill("4000");
+  await page.getByTestId("tab-beam").click();
+  await page.getByTestId("load-0-kind").selectOption("point");
+  await page.getByTestId("load-0-value").fill("16");
+  await page.getByTestId("load-0-x").fill("2000");
+  await expect(page.getByTestId("result-utilisation")).toBeVisible({ timeout: 60_000 });
+  await page.getByTestId("load-0-x").fill("9000"); // outside the 4 m span
+  await expect(page.getByTestId("beam-load-error")).toBeVisible();
+  await expect(page.getByTestId("result-utilisation")).toHaveCount(0);
+  await page.getByTestId("load-0-x").fill("1000");
+  await expect(page.getByTestId("beam-load-error")).toHaveCount(0);
+  await expect(page.getByTestId("result-utilisation")).toBeVisible({ timeout: 60_000 });
 });
