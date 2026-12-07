@@ -68,7 +68,7 @@ test("shear flow takes the beam-design section at x, with Q3 from the Loading ta
   await page.getByTestId("tab-shear").click();
   await page.getByTestId("shear-source-beam").click();
   await page.getByTestId("shear-x-value").fill("250");
-  await expect(page.getByTestId("shear-beam-side")).toBeVisible();
+  await expect(page.getByTestId("shear-x")).toBeVisible(); // the beam-shaped slider
   // cantilever: V = R_A = 10 kN left of the load → Q3 = +10 kN (x3 down)
   await expect(page.getByTestId("shear-beam-q3")).toContainText("V(x");
   await expect(page.getByTestId("shear-Q3")).toHaveValue("10");
@@ -245,5 +245,72 @@ test("segments are an accordion; a section can be copied and saved as a section 
   await expect(page.getByTestId("segment-0-shape")).toHaveValue("rectangular_tube");
   await expect(page.getByTestId("design-segment-error")).toHaveCount(0);
   await expect(page.getByTestId("beam-preview")).toBeVisible();
+  await expect(page.getByTestId("run-error")).toHaveCount(0);
+});
+
+test("the beam slider picks the section at x on Loading, Beam design and Shear flow", async () => {
+  await page.goto("./#/");
+  await page.evaluate(() => localStorage.clear());
+  await page.goto("./#/structural?tab=section");
+  // two segments (web 200 mm, then 100 mm) and a hole at x = 500 mm in segment 1
+  await page.getByTestId("design-mode-segments").click();
+  await page.getByTestId("design-segment-count").fill("2");
+  await page.getByTestId("segment-1-header").click();
+  await page.getByTestId("segment-1-start-height").fill("100");
+  await page.getByTestId("design-add-hole").click();
+  await page.getByTestId("hole-0-x").fill("500");
+  await expect(page.getByTestId("design-segment-error")).toHaveCount(0);
+  await expect(page.getByTestId("beam-preview")).toBeVisible();
+
+  // Beam design: the property table follows x (segment 1, segment 2, the hole)
+  const slider = page.getByTestId("design-x");
+  await expect(slider).toHaveAttribute("role", "slider");
+  await expect(page.getByTestId("slider-hole")).toHaveCount(1);
+  const area = page.getByTestId("result-area");
+  await expect(area).toContainText("mm²");
+  const a1 = await area.innerText();
+  await page.getByTestId("design-x-value").fill("1500");
+  await expect(area).not.toHaveText(a1);
+  const a2 = await area.innerText();
+  await page.getByTestId("design-x-value").fill("500");
+  await expect(area).not.toHaveText(a2);
+  await expect(area).not.toHaveText(a1);
+  await slider.focus();
+  await page.keyboard.press("Home");
+  await expect(slider).toHaveAttribute("aria-valuenow", "0");
+  await expect.poll(() => area.innerText()).toBe(a1);
+
+  // Loading: the keyboard moves x; the drawn section depth and the fibre stresses follow
+  await page.getByTestId("tab-beam").click();
+  await expect(page.getByTestId("stress-section")).toBeVisible();
+  const x = page.getByTestId("stress-x");
+  const depth = page.getByTestId("stress-section-depth");
+  const top = page.getByTestId("stress-top-value");
+  await x.focus();
+  await page.keyboard.press("Home");
+  await expect(page.getByTestId("stress-x-readout")).toContainText("x = 0 ");
+  await expect(depth).toContainText("mm");
+  const d1 = await depth.innerText();
+  const s1 = await top.innerText();
+  await page.keyboard.press("End");
+  await expect(x).toHaveAttribute("aria-valuenow", "2000");
+  await expect(depth).not.toHaveText(d1);
+  await expect(top).not.toHaveText(s1);
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByTestId("stress-x-readout")).toContainText("x = 10 ");
+  await expect(depth).toHaveText(d1);
+  await expect(top).not.toHaveText(s1);
+
+  // Shear flow from the beam design still works with the slider
+  await page.getByTestId("tab-shear").click();
+  await page.getByTestId("shear-source-beam").click();
+  const sx = page.getByTestId("shear-x");
+  await sx.focus();
+  await page.keyboard.press("End");
+  for (let k = 0; k < 5; k++) await page.keyboard.press("Shift+ArrowLeft");
+  await expect(sx).toHaveAttribute("aria-valuenow", "1500");
+  await expect(page.getByTestId("shear-x-value")).toHaveValue("1500");
+  await expect(page.getByTestId("results")).toBeVisible();
   await expect(page.getByTestId("run-error")).toHaveCount(0);
 });

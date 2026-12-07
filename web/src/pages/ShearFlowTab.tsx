@@ -13,7 +13,8 @@ import {
 } from "../lib/structural";
 import type { RunResponse } from "../lib/types";
 import { formatNumber, type Units } from "../lib/units";
-import { BeamSideView, SectionSketch, useToolRun } from "./BeamDesignControls";
+import { SectionSketch, useToolRun } from "./BeamDesignControls";
+import { BeamSlider, designOutline } from "../components/BeamSlider";
 import { Card, ErrorBox, snapChoices, unitConv } from "./structuralShared";
 
 type Update = (patch: Partial<StructuralState> | ((s: StructuralState) => Partial<StructuralState>)) => void;
@@ -94,15 +95,8 @@ export function ShearFlowTab({ state, update, response, units, beamResponse }: {
       <div className="space-y-6">
         {beamMode ? (
           <Card title="Section from the beam design" aside={sourceToggle}>
-            <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
-              <label className="block">
-                <span className="label">Position x along the beam</span>
-                <input type="range" className="w-full accent-primary" min={0} max={L > 0 ? L : 0} step={L / 400 || 1} value={x}
-                  data-testid="shear-x" aria-label="Position x along the beam" onChange={(e) => setShear({ x: Number(e.target.value) })} />
-              </label>
-              <NumberInput label="x" value={v.x} conv={span} min={0} testId="shear-x-value" onChange={(n) => setShear({ x: n ?? 0 })} />
-            </div>
-            <div className="mt-3"><BeamSideView response={sideRes} x={x} /></div>
+            <BeamSlider L={L > 0 ? L : 0} value={v.x} onChange={(n) => setShear({ x: n })} {...designOutline(sideRes)}
+              supports={{ left: state.beam.left_support, right: state.beam.right_support }} loads={state.beam.loads} units={units} testId="shear-x" valueTestId="shear-x-value" />
             {geoErr && <p className="mt-3 text-sm text-fail" data-testid="shear-beam-error">{geoErr} Edit the beam in tab 1.</p>}
             {used && (
               <div className="mt-3">

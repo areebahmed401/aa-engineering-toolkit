@@ -85,8 +85,32 @@ def _elevation_chart(res) -> Chart:
         Series("Neutral axis", res.x_props, res.y_neutral_x, dash=True, color=BLUE)])
 
 
-def beam_design_charts(res) -> list[Chart]:
-    return [
+def section_at_x_chart(net, x: float) -> Chart:
+    """The net cross-section at one position: each material polygon clipped to the heights left between the
+    openings there (an opening removes a horizontal band across the full width), with the centroid."""
+    from .sections import _clip_band, _material_rings, _ring_integrals, _subtract_bands
+    rings = _material_rings(net.section)
+    ys = [p[1] for r, _, _ in rings for p in r]
+    keep = _subtract_bands(min(ys) - 1.0, max(ys) + 1.0, net.bands)
+    solids, holes = [], []
+    for ring, sign, _ in rings:
+        hole = sign * _ring_integrals(ring)[0] < 0
+        for lo, hi in keep:
+            pts = _clip_band(ring, lo, hi) if net.bands else list(ring)
+            if len(pts) >= 3:
+                (holes if hole else solids).append(Shape([list(p) for p in pts], hole=hole))
+    series = [Series("Centroid", [net.z_n], [net.y_n], mode="markers", color="#0F172A")]
+    if not net.bands:  # the shear centre is not computed for net sections
+        series.append(Series("Shear centre", [net.section.CoS_z], [net.section.CoS_y], mode="markers",
+                             color=ORANGE))
+    return Chart("section_at_x", f"Cross-section at x = {x:.3g} m", "z", "m", "y", "m", equal_aspect=True,
+                 shapes=solids + holes, series=series)
+
+
+def beam_design_charts(res, net=None) -> list[Chart]:
+    """Side view and properties along the span; with ``net`` (the net section at ``res.x``) also that section."""
+    extra = [section_at_x_chart(net, res.x)] if net is not None else []
+    return extra + [
         _elevation_chart(res),
         Chart("stiffness", "Bending stiffness along the span", "x", "m", "E·I", "N·m^2",
               series=[Series("E·I", res.x_props, res.EI_x, color=PRIMARY)]),

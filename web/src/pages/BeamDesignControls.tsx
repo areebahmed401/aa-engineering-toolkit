@@ -1,6 +1,6 @@
 // Tab 1 · Beam design parts of the structural page: the Beam card (span, material, custom materials), the cross section
 // along the beam (constant, one taper or segments), the section(s), lightweighting holes and the structural.beam_design
-// preview (side view, A(x), EI(x), mass); plus the small side view and section sketch of the shear-flow tab.
+// preview (side view, A(x), EI(x), mass); plus the section sketch of the shear-flow tab.
 // All numbers come from Python.
 import { ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -15,7 +15,7 @@ import {
   type DesignMode, type DesignValues, type HoleKind, type Point, type SectionDims, type ShapeMeta, type ShearGeometry,
   type SpanSegment, type StructuralState, type WebHole,
 } from "../lib/structural";
-import type { ChartSpec, RunResponse } from "../lib/types";
+import type { RunResponse } from "../lib/types";
 import { formatNumber, type Units } from "../lib/units";
 import { SectionPresetControls } from "./BeamSectionPresets";
 import { SegmentDrawing } from "./SegmentDrawing";
@@ -543,26 +543,12 @@ export function BeamPreviewCard({ response, error, units }: { response: RunRespo
             </div>
           </div>
           <div className="grid grid-cols-1 gap-4" data-testid="design-charts">
-            {ok.charts.map((c) => <div key={c.id} className="rounded-xl border border-border p-2"><ChartView chart={c} /></div>)}
+            {ok.charts.filter((c) => c.id !== "section_at_x").map((c) => <div key={c.id} className="rounded-xl border border-border p-2"><ChartView chart={c} /></div>)}
           </div>
         </div>
       )}
     </Card>
   );
-}
-
-/** Side view of the beam (elevation chart of structural.beam_design) with a vertical marker at x. */
-export function BeamSideView({ response, x }: { response: RunResponse | null; x: number }) {
-  const chart = response?.ok ? response.charts.find((c) => c.id === "elevation") : undefined;
-  if (!chart) return null;
-  const ys = chart.shapes.flatMap((s) => s.points.map((p) => p[1]));
-  const y0 = ys.length ? Math.min(...ys) : 0;
-  const y1 = ys.length ? Math.max(...ys) : 0;
-  const marked: ChartSpec = {
-    ...chart, title: "Side view",
-    series: [...chart.series, { name: "x", x: [x, x], y: [y0, y1], mode: "lines", axis: "y", fill: false, dash: false, color: null }],
-  };
-  return <div className="rounded-xl border border-border p-2" data-testid="shear-beam-side"><ChartView chart={marked} /></div>;
 }
 
 /** Read-only sketch of the thin-walled model the shear-flow tool analysed (x₂ right, x₃ down). */
