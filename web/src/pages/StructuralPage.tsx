@@ -13,6 +13,7 @@ import { ShearFlowEditor } from "../components/ShearFlowEditor";
 import { PolePlanPanel } from "../components/PolePlanPanel";
 import { SectionDrawing } from "../components/SectionDrawing";
 import { StressSection } from "../components/StressSection";
+import { BeamSlider, designOutline } from "../components/BeamSlider";
 import { BeamCard, BeamPreviewCard, HolesCard, SectionAlongCard, SectionsCard, useToolRun } from "./BeamDesignControls";
 import { BeamPresetsBar } from "./BeamPresets";
 import { ShearFlowTab } from "./ShearFlowTab";
@@ -300,7 +301,18 @@ function SectionTab({ state, defaults, update, meta, profiles, metals, response,
   const chart = shown?.ok ? shown.charts.find((c) => c.id === "section") : undefined;
   const composite = sectionMaterials(state).length > 1;
   const designErr = designError(state);
-  const designRes = useToolRun(DESIGN_TOOL, designErr ? null : designInputs(state));
+  // position of the property table and drawing (component state, starts at the left end x = 0)
+  const [xPick, setXPick] = useState(0);
+  const L = state.beam.length > 0 ? state.beam.length : 0;
+  const xAt = Math.min(Math.max(xPick, 0), L);
+  const designRes = useToolRun(DESIGN_TOOL, designErr ? null : designInputs(state, xAt));
+  const design = !designErr && designRes?.ok ? designRes : null;
+  const atX = design?.result.fields.find((f) => f.name === "at_x")?.value as Record<string, unknown> | undefined;
+  const atChart = design?.charts.find((c) => c.id === "section_at_x");
+  // the table shows the beam_design values at x (same field names as section_properties), labels from section_properties
+  const tableFields = shown?.ok
+    ? shown.result.fields.map((f) => (atX && f.name in atX ? { ...f, value: atX[f.name] } : f))
+    : [];
   const wallMaterials = [
     { value: "", label: "(main)" }, ...metals.map((m) => ({ value: m, label: m })), ...state.customMaterials.map((m) => ({ value: m.name, label: m.name })),
   ];
@@ -337,10 +349,16 @@ function SectionTab({ state, defaults, update, meta, profiles, metals, response,
         {!shown && !customErr && <p className="text-sm text-muted">The section appears here once Python is ready.</p>}
         {shown && !shown.ok && <ErrorBox message={shown.error.message} />}
         {shown?.ok && (
+          <div className="mb-4">
+            <BeamSlider L={L} value={xAt} onChange={setXPick} {...designOutline(designRes)} units={units} testId="design-x" valueTestId="design-x-value"
+              label="Section at position x along the beam" />
+          </div>
+        )}
+        {shown?.ok && (
           <div className="grid grid-cols-1 items-start gap-5 2xl:grid-cols-2" data-testid="results">
-            {chart && <SectionDrawing chart={chart} length={fmtWith(small)}
-              dims={fields.filter(([n]) => n !== "profile").map(([n, l]) => ({ label: l.split(" ").pop()!, value: fmtWith(small)(state.section[n] as number) }))} />}
-            <PropertyTable fields={shown.result.fields} units={units} composite={composite} />
+            {(atChart ?? chart) && <SectionDrawing chart={(atChart ?? chart)!} length={fmtWith(small)}
+              dims={state.design.varies ? undefined : fields.filter(([n]) => n !== "profile").map(([n, l]) => ({ label: l.split(" ").pop()!, value: fmtWith(small)(state.section[n] as number) }))} />}
+            <PropertyTable fields={tableFields} units={units} composite={composite} />
           </div>
         )}
         {shown?.ok && composite && (
@@ -510,7 +528,7 @@ function BeamTab({ state, update, response, units, onEditSection }: {
       </div>
 
       {geoErr && <p className="text-sm text-fail" data-testid="beam-section-error">{geoErr} Edit the beam in tab 1.</p>}
-      <BeamResults response={det.status === "mechanism" || geoErr ? null : response} units={units} />
+      <BeamResults response={det.status === "mechanism" || geoErr ? null : response} state={state} units={units} />
     </div>
   );
 }
@@ -544,7 +562,7 @@ function Stat({ label, value, sub, testId }: { label: string; value: string; sub
 /** Utilisation bar colour: green below 80 %, amber below 100 %, red above. */
 const utilBarColor = (u: number | null) => (u === null ? "bg-muted" : u < 0.8 ? "bg-ok" : u < 1 ? "bg-warn" : "bg-fail");
 
-function BeamResults({ response, units }: { response: RunResponse | null; units: Units }) {
+function BeamResults({ response, state, units }: { response: RunResponse | null; state: StructuralState; units: Units }) {
   if (!response) return null;
   if (!response.ok) return <ErrorBox message={response.error.message} />;
   const r = fieldMap(response.result.fields);
@@ -643,7 +661,7 @@ function BeamResults({ response, units }: { response: RunResponse | null; units:
         )}
       </Card>
 
-      <StressCard key={String(num("x_max_moment"))} response={response} units={units} />
+      <StressCard key={String(num("x_max_moment"))} response={response} state={state} units={units} />
 
       <AlongBeamCard response={response} units={units} />
 
@@ -705,26 +723,38 @@ function AlongBeamCard({ response, units }: { response: Extract<RunResponse, { o
 
 const arr = (v: unknown): number[] => (Array.isArray(v) ? (v as number[]) : []);
 
-function StressCard({ response, units }: { response: Extract<RunResponse, { ok: true }>; units: Units }) {
+/**
+ * Section and bending stress at a position x picked on the beam slider. The section drawn, its fibre distances, parts and
+ * neutral axis come from structural.beam_design at x (net section there; re-run 250 ms after x settles, the last result
+ * stays meanwhile); before that first result, beam_analysis' section at max |M|. σ top / bottom are beam_analysis'
+ * sigma_top / sigma_bottom at x: those are already computed on the net section at each x, so they match the drawing.
+ */
+function StressCard({ response, state, units }: { response: Extract<RunResponse, { ok: true }>; state: StructuralState; units: Units }) {
   const r = fieldMap(response.result.fields);
   const xs = arr(r.x_internal?.value);
   const sTop = arr(r.sigma_top?.value);
   const sBot = arr(r.sigma_bottom?.value);
   const moments = arr(r.moment?.value);
-  const cTop = r.c_top?.value as number;
-  const cBottom = r.c_bottom?.value as number;
-  const parts = parseStressParts(r.stress_parts?.value);
-  const yNeutral = typeof r.y_neutral?.value === "number" ? r.y_neutral.value : NaN;
-  const chart = response.charts.find((c) => c.id === "section");
   const xMax = typeof r.x_max_moment?.value === "number" ? r.x_max_moment.value : 0;
   const [pick, setPick] = useState<number | null>(null);
+  const x0 = xs.length ? xs[0] : 0;
+  const x1 = xs.length ? xs[xs.length - 1] : 0;
+  const x = Math.min(x1, Math.max(x0, pick ?? xMax));
+  const geoErr = designError(state);
+  const designRes = useToolRun(DESIGN_TOOL, geoErr || xs.length < 2 ? null : designInputs(state, x), 250);
+  const d = designRes?.ok ? fieldMap(designRes.result.fields) : null;
+  const atChart = designRes?.ok ? designRes.charts.find((c) => c.id === "section_at_x") : undefined;
+  const fromDesign = !!atChart && typeof d?.c_top?.value === "number" && typeof d?.c_bottom?.value === "number";
+  const src = fromDesign ? d! : r;
+  const cTop = src.c_top?.value as number;
+  const cBottom = src.c_bottom?.value as number;
+  const parts = parseStressParts(src.stress_parts?.value);
+  const yNeutral = typeof src.y_neutral?.value === "number" ? src.y_neutral.value : NaN;
+  const chart = fromDesign ? atChart : response.charts.find((c) => c.id === "section");
   const span = unitConv("m", units);
   const stress = unitConv("Pa", units);
   if (!chart || xs.length < 2 || sTop.length !== xs.length || sBot.length !== xs.length) return null;
 
-  const x0 = xs[0];
-  const x1 = xs[xs.length - 1];
-  const x = Math.min(x1, Math.max(x0, pick ?? xMax));
   const s = stressAt(x, xs, sTop, sBot);
   const m = stressAt(x, xs, moments, moments).top;
   const moment = unitConv("N·m", units);
@@ -733,15 +763,13 @@ function StressCard({ response, units }: { response: Extract<RunResponse, { ok: 
 
   return (
     <Card title="Bending stress across the section">
-      <div className="mb-4 grid grid-cols-1 items-center gap-x-6 gap-y-2 sm:grid-cols-[minmax(0,1fr)_auto]">
-        <label className="block">
-          <span className="label">Position along the beam</span>
-          <input type="range" className="w-full accent-primary" min={x0} max={x1} step={(x1 - x0) / 400 || 1} value={x}
-            data-testid="stress-x" aria-label="Position x along the beam" onChange={(e) => setPick(Number(e.target.value))} />
-        </label>
+      <div className="mb-4 space-y-2">
+        <BeamSlider L={x1} value={x} onChange={setPick} {...designOutline(designRes)} units={units} testId="stress-x" valueTestId="stress-x-value"
+          supports={{ left: state.beam.left_support, right: state.beam.right_support }} loads={state.beam.loads} label="Position along the beam" />
         <div className="text-sm" data-testid="stress-x-readout">
           <span className="font-mono font-semibold">x = {formatNumber(span.fromSI(x), 3)} {span.unit}</span>
           <span className="ml-3 text-muted">M = <span className="font-mono text-ink">{formatNumber(moment.fromSI(m))} {moment.unit}</span></span>
+          <span className="ml-3 text-muted">depth h = <span className="font-mono text-ink" data-testid="stress-section-depth">{formatNumber(small.fromSI(cTop + cBottom), 4)} {small.unit}</span></span>
           <button type="button" className="ml-3 text-xs text-primary-ink hover:underline" onClick={() => setPick(null)}>max moment</button>
         </div>
       </div>

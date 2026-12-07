@@ -184,8 +184,8 @@ test("beam tab shows bending stress across the section; cantilever hogs (top in 
   const atWall = await page.getByTestId("stress-top-value").innerText();
   expect(atWall.startsWith("-")).toBe(false); // tension is positive
 
-  const slider = page.getByTestId("stress-x");
-  await slider.fill(String(await slider.getAttribute("max")));
+  await page.getByTestId("stress-x").focus();
+  await page.keyboard.press("End");
   await expect(page.getByTestId("stress-top-value")).not.toHaveText(atWall);
 });
 

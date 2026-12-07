@@ -378,6 +378,20 @@ class BeamDesignResult(Result):
     elevation: list = rfield("m", "Side outline polygons [[x, y], ...] per segment", default_factory=list,
                              summary=False)
     holes_outline: list = rfield("m", "Web opening polygons [[x, y], ...]", default_factory=list, summary=False)
+    c_top: float = rfield("m", "Neutral axis to the top fibre at x", default=math.nan, summary=False)
+    c_bottom: float = rfield("m", "Neutral axis to the bottom fibre at x", default=math.nan, summary=False)
+    y_neutral: float = rfield("m", "Neutral axis at x above the section bottom", default=math.nan, summary=False)
+    stress_parts: list = rfield("", "Section parts at x {name, material, n, y_min, y_max, f_t, f_c} (as "
+                                "beam_analysis)", default_factory=list, summary=False)
+
+
+def _design_net(inp: BeamDesignInputs):
+    """Geometry and the net section at ``inp.x``."""
+    resolve = _resolver(inp)
+    if inp.x > inp.length:
+        raise ValueError(f"x must be between 0 and {inp.length:g} m (the span)")
+    geo = build_geometry(inp, resolve(inp.material), resolve, uniform=True)
+    return geo, geo.net(inp.x)
 
 
 @register_tool("structural.beam_design", "Beam design (section along the span)", BeamDesignInputs,
@@ -386,14 +400,15 @@ class BeamDesignResult(Result):
                reference="Net section = gross section − openings (parallel-axis theorem, transformed section for "
                          "composite walls); Gere & Goodno, Mechanics of Materials",
                tags=("beam", "section", "openings", "taper"), custom_page=True,
-               charts=lambda inp, res: _charts.beam_design_charts(res))
+               charts=lambda inp, res: _charts.beam_design_charts(res, _design_net(inp)[1]))
 def beam_design_tool(inp: BeamDesignInputs) -> BeamDesignResult:
-    resolve = _resolver(inp)
-    if inp.x > inp.length:
-        raise ValueError(f"x must be between 0 and {inp.length:g} m (the span)")
-    geo = build_geometry(inp, resolve(inp.material), resolve, uniform=True)
+    geo, net = _design_net(inp)
     arr = geo.property_arrays()
-    return BeamDesignResult(depth_max=geo.H_max, x=inp.x, at_x=geo.properties_at(inp.x).to_dict(), **arr)
+    parts = [{"name": p["name"], "material": p["material"].name, "n": p["n"], "y_min": p["y_min"],
+              "y_max": p["y_max"], "f_t": float(p["f_t"]), "f_c": float(p["f_c"])} for p in net.parts]
+    return BeamDesignResult(depth_max=geo.H_max, x=inp.x, at_x=geo.properties_at(inp.x).to_dict(),
+                            c_top=float(net.height - net.y_n), c_bottom=float(net.y_n), y_neutral=float(net.y_n),
+                            stress_parts=parts, **arr)
 
 
 # ---------------- torsion ----------------
